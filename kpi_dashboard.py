@@ -2,20 +2,17 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import threading
 import time
 import calendar
 import re
 import ssl
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import copy
 from html import unescape
 from io import BytesIO
 from datetime import date, datetime, timedelta, timezone
-from urllib.parse import quote, urlencode, urljoin
-from zipfile import BadZipFile
+from urllib.parse import urlencode, urljoin
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
@@ -30,7 +27,6 @@ from urllib.request import Request, urlopen
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
-from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
 
@@ -48,8 +44,6 @@ ALLOWED_HOSTS = {
     "www.investing.com",
     "muhannadfallatah.github.io",
     "database.stats.gov.sa",
-    "www.mof.gov.sa",
-    "www.saudiexchange.sa",
 }
 GASTAT_DB_SELECT_URL = "https://database.stats.gov.sa/Build_Reports/flexmonster/select"
 GASTAT_IMPORTS_REPORT_URL = (
@@ -67,6 +61,9 @@ GASTAT_KPI08_SOURCE_PAGE = (
 GASTAT_KPI13_SOURCE_PAGE = (
     "https://www.stats.gov.sa/ar/statistics-tabs?tab=436312&category=123342"
 )
+GASTAT_BCI_SOURCE_PAGE = (
+    "https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=1340144"
+)
 GASTAT_TOTAL_EXPORTS_REPORT_URL = (
     "https://database.stats.gov.sa/Build_Reports/main/home/build-report?reportData=9516298&fetchSavedSlice=true"
 )
@@ -79,7 +76,12 @@ ITR_WORKBOOK_URL = (
 ITR_FILE_LINK = re.compile(r"/documents/20117/2435267/(ITR[^/\"'\s<>]*)/([^\"'\s<>]+)")
 MONTHLY_FILE_PERIOD = re.compile(r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s_+\-]*(20\d{2})", re.IGNORECASE)
 STS_FILE_LINK = re.compile(r"/documents/20117/2435267/(STS[^/\"'\s<>]*)/([^\"'\s<>]+)", re.IGNORECASE)
+BCI_FILE_LINK = re.compile(r'href=["\']([^"\']+\.xlsx/[^"\']+)["\']', re.IGNORECASE)
 ITR_MONTH_NAMES = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+GASTAT_BCI_NOTE = (
+    "Monthly Business Confidence Index values from Table 2 and monthly rates of change from Table 3 "
+    "of the newest GASTAT publication workbook. Rates are converted from ratios to percent."
+)
 KPI08_ITR_NOTE = (
     "Extracted from the newest monthly GASTAT ITR workbook linked on the GASTAT goods-trade statistics page "
     "(table 1.2: national non-oil exports and re-exports as separate source-table facts), SAR million."
@@ -112,13 +114,8 @@ SAUDI_EXCHANGE_TASI_URL = (
 )
 TASI_BASELINE_NOTE = (
     "Daily TASI closes were initially loaded from the Saudi Exchange Historical Reports page "
-    "for 2007-01-06 through 2026-11-15 (4,958 observations). Scheduled refreshes now merge "
-    "the page's recent final closes with the source workbook and previously published history."
-)
-TASI_REFRESH_NOTE = (
-    "Daily final TASI close from the Saudi Exchange Historical Reports page "
-    "(`previousClosePrice`). Recent report rows are merged by trading date with the source "
-    "workbook and previously published history; the latest value is a final close, not an intraday quote."
+    "for 2007-01-06 through 2026-11-15 (4,958 observations). Automated requests to the page "
+    "return HTTP 403, so this historical baseline does not receive scheduled updates."
 )
 DATASAUDI_CAPEX_URL = (
     "https://api.datasaudi.sa/tesseract/data.jsonrecords"
@@ -129,18 +126,6 @@ DATASAUDI_CAPEX_PAGE = "https://datasaudi.sa/ar/#public-finances"
 DATASAUDI_CAPEX_NOTE = (
     "Quarterly capital expenditures from DataSaudi's Public Finances series, sourced to the Ministry of Finance. "
     "Values are converted from SAR billions to SAR million."
-)
-MOF_BUDGET_PERFORMANCE_PAGE = "https://www.mof.gov.sa/ar/budget-performance-reports"
-MOF_CAPEX_REPORT_PAGES = {
-    2022: "https://www.mof.gov.sa/ar/w/budget-performance-report-2022-1",
-    2023: "https://www.mof.gov.sa/ar/w/budget-performance-report-2023-1",
-    2024: "https://www.mof.gov.sa/ar/w/budget-performance-report-2024-1",
-    2025: "https://www.mof.gov.sa/ar/w/budget-performance-report-2025-1",
-    2026: "https://www.mof.gov.sa/ar/w/budget-performance-report-2026",
-}
-MOF_CAPEX_NOTE = (
-    "Quarterly actual capital expenditures from MOF budget-performance reports, in SAR million. "
-    "Quarterly reports are available from Q1 2022; the latest published quarter is selected for each year."
 )
 INVESTING_CDS_URL = "https://www.investing.com/rates-bonds/saudi-arabia-cds-5-year-usd-historical-data"
 INVESTING_CDS_PAGE = "https://www.investing.com/rates-bonds/saudi-arabia-cds-5-year-usd"
@@ -197,7 +182,7 @@ FACT_HEADERS = (
     "TurnoverSAR",
     "TradeCount",
 )
-FACT_EXPORT_HEADERS = (*FACT_HEADERS[:2], "KPI_Name", *FACT_HEADERS[2:])
+FACT_EXPORT_HEADERS = (*FACT_HEADERS[:2], "Frequency", *FACT_HEADERS[2:])
 BEC_CODES = {"112", "212", "312", "412", "512", "612", "712", "812"}
 KPI_NAMES_EN = {
     "KPI_01": "Purchasing Managers' Index (PMI)",
@@ -216,7 +201,7 @@ KPI_NAMES_EN = {
     "KPI_14": "Credit default swap (CDS) spreads",
     "KPI_15": "Tadawul All Share Index (TASI)",
     "KPI_16": "Government capital expenditure",
-    "KPI_16_1": "Government capital expenditure (MOF quarterly, KPI 16.1)",
+    "KPI_21": "Business Confidence Index",
 }
 KPI_SHEET_SLUGS = {
     "KPI_01": "PMI",
@@ -235,7 +220,7 @@ KPI_SHEET_SLUGS = {
     "KPI_14": "CDS_Spreads",
     "KPI_15": "TASI",
     "KPI_16": "Govt_Capex",
-    "KPI_16_1": "MOF_Capex",
+    "KPI_21": "Business_Confidence",
 }
 MONTHS = {
     name.lower(): number
@@ -253,6 +238,12 @@ def serialize(value: Any) -> Any:
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     return str(value)
+
+
+def normalize_frequency(value: Any) -> Any:
+    if value and "?" in str(value) and "/" in str(value):
+        return str(value).rsplit("/", 1)[-1].strip()
+    return value
 
 
 def workbook_data(path: Path) -> dict[str, Any]:
@@ -341,25 +332,8 @@ def download_bytes(url: str) -> bytes:
         return response.read()
 
 
-def download_saudi_exchange_tasi_page() -> bytes:
-    parsed = urlparse(SAUDI_EXCHANGE_TASI_URL)
-    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_HOSTS:
-        raise ValueError("TASI refresh only allows the approved Saudi Exchange HTTPS page.")
-    request = Request(
-        SAUDI_EXCHANGE_TASI_URL,
-        headers={
-            "User-Agent": "Saudi-KPI-Monitor/1.0",
-            "Accept": "text/html",
-        },
-    )
-    with urlopen(request, timeout=45, context=tls_context()) as response:
-        if response.status != 200:
-            raise OSError(f"Saudi Exchange returned HTTP {response.status}.")
-        return response.read()
-
-
 def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dict[str, dict[str, Any]]) -> None:
-    # KPI 16 uses DataSaudi; KPI 16.1 uses MOF's quarterly budget-performance reports.
+    # KPIs 05, 07 and 12 use GASTAT reports; KPIs 08 and 11 use ITR; KPI 16 uses DataSaudi.
     for item in catalog:
         kpi_id = item.get("KPI_ID")
         if kpi_id in {"KPI_08", "KPI_11"}:
@@ -377,11 +351,12 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             source_page_url = DATASAUDI_CAPEX_PAGE
             route =  f"DataSaudi Public Finances API: {url}"
             note = DATASAUDI_CAPEX_NOTE
-        elif kpi_id == "KPI_16_1":
-            url = MOF_BUDGET_PERFORMANCE_PAGE
-            source_page_url = MOF_BUDGET_PERFORMANCE_PAGE
-            route = f"MOF quarterly budget-performance reports: {url}"
-            note = MOF_CAPEX_NOTE
+        elif kpi_id == "KPI_21":
+            source = sources.get(kpi_id, {})
+            url = source.get("ExtractedDataURL") or GASTAT_BCI_SOURCE_PAGE
+            source_page_url = GASTAT_BCI_SOURCE_PAGE
+            route = f"Newest monthly GASTAT Business Confidence Index workbook from: {source_page_url}"
+            note = GASTAT_BCI_NOTE
         elif kpi_id == "KPI_13":
             source = sources.get(kpi_id, {})
             url = source.get("ExtractedDataURL") or item.get("VerifiedData_or_API_ReferenceURL")
@@ -394,13 +369,8 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
         elif kpi_id == "KPI_15":
             url = SAUDI_EXCHANGE_TASI_URL
             source_page_url = SAUDI_EXCHANGE_TASI_URL
-            route = "Daily TASI closing values embedded in the Saudi Exchange Historical Reports page"
-            note = TASI_REFRESH_NOTE
-        elif kpi_id == "KPI_14":
-            url = INVESTING_CDS_PAGE
-            source_page_url = INVESTING_CDS_PAGE
-            route = "Investing.com daily Saudi 5-year USD CDS close; refresh paused by request"
-            note = "Live refresh is paused by request; previously collected daily observations are retained."
+            route = "One-time daily historical baseline from the Saudi Exchange Historical Reports page"
+            note = TASI_BASELINE_NOTE
         elif kpi_id in DATABASE_REPORT_URLS:
             url = DATABASE_REPORT_URLS[kpi_id]
             source_page_url = url
@@ -412,10 +382,7 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             "SourceURL": source_page_url,
             "API_or_DataRoute": route,
             "VerifiedData_or_API_ReferenceURL": source_page_url,
-            "Access_Caveat": (
-                "Quarterly MOF budget-performance reports are available from Q1 2022; earlier quarters are not included."
-                if kpi_id == "KPI_16_1" else None
-            ),
+            "Access_Caveat": None,
             "ExtractionNote": note,
         })
         if kpi_id == "KPI_16":
@@ -425,26 +392,23 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "APIMatchStatus": "Verified API",
                 "ExtractionStatus": "Live API extraction configured",
             })
-        if kpi_id == "KPI_16_1":
+        if kpi_id == "KPI_21":
             item.update({
-                "Source": "Saudi Ministry of Finance (MOF)",
-                "Frequency_or_TimeFrame": "Quarterly",
-                "APIMatchStatus": "Verified official quarterly reports",
-                "ExtractionStatus": "Live quarterly report extraction configured",
+                "Source": "General Authority for Statistics (GASTAT)",
+                "Frequency_or_TimeFrame": "Monthly",
+                "APIMatchStatus": "Live workbook extraction configured",
+                "ExtractionStatus": "Live workbook extraction configured",
             })
         if kpi_id == "KPI_15":
             item.update({
                 "Source": "Saudi Exchange",
                 "Frequency_or_TimeFrame": "Daily",
-                "APIMatchStatus": "Verified official report page",
-                "ExtractionStatus": "Live daily report extraction configured",
-            })
-        if kpi_id == "KPI_14":
-            item.update({
-                "Source": "Investing.com",
-                "Frequency_or_TimeFrame": "Daily",
-                "APIMatchStatus": "Source identified; automated refresh paused",
-                "ExtractionStatus": "Refresh paused by request",
+                "APIMatchStatus": "Historical report; no automated API verified",
+                "Access_Caveat": (
+                    "Automated requests to the historical reports page return HTTP 403; "
+                    "scheduled updates are not configured."
+                ),
+                "ExtractionStatus": "Historical baseline loaded; live refresh unavailable",
             })
         source = sources.setdefault(kpi_id, {"KPI_ID": kpi_id})
         source.update({
@@ -452,9 +416,8 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             "ExtractedDataURL": url,
             "ExtractionStatus": (
                 "Live API extraction configured" if kpi_id == "KPI_16"
-                else "Live quarterly report extraction configured" if kpi_id == "KPI_16_1"
-                else "Live daily report extraction configured" if kpi_id == "KPI_15"
-                else "Refresh paused by request" if kpi_id == "KPI_14"
+                else "Live workbook extraction configured" if kpi_id == "KPI_21"
+                else "Historical baseline loaded; live refresh unavailable" if kpi_id == "KPI_15"
                 else "Extracted"
             ),
             "ExtractionNote": note,
@@ -574,6 +537,26 @@ def latest_sts_workbook_url(page: bytes) -> str:
             latest = (period, f"https://www.stats.gov.sa/documents/20117/2435267/{file_name}/{token}")
     if latest is None:
         raise ValueError("No monthly STS workbook was found on the GASTAT statistics page.")
+    return latest[1]
+
+
+def latest_bci_workbook_url(page: bytes) -> str:
+    html = unescape(page.decode("utf-8", "replace"))
+    latest: tuple[tuple[int, int], str] | None = None
+    for block in re.split(r"<!--\s*PUBLICATION ACCORDION ITEM\s*-->", html, flags=re.IGNORECASE):
+        publication = re.sub(r"<[^>]+>", " ", block)
+        if not re.search(r"Business\s+Confidence\s+Index", publication, re.IGNORECASE):
+            continue
+        match = MONTHLY_FILE_PERIOD.search(publication)
+        if not match:
+            continue
+        period = (int(match.group(2)), ITR_MONTH_NAMES.index(match.group(1).lower()) + 1)
+        for href in BCI_FILE_LINK.findall(block):
+            url = urljoin("https://www.stats.gov.sa/", href)
+            if latest is None or period > latest[0]:
+                latest = (period, url)
+    if latest is None:
+        raise ValueError("No monthly Business Confidence Index workbook was found on the GASTAT page.")
     return latest[1]
 
 
@@ -933,103 +916,6 @@ def merge_cds_history(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [history[key] for key in sorted(history)]
 
 
-def extract_saudi_exchange_tasi(content: bytes) -> list[dict[str, Any]]:
-    html = content.decode("utf-8", errors="replace")
-    selected_entity = re.search(
-        r"<option\b(?=[^>]*\bvalue\s*=\s*['\"]M:TASI['\"])(?=[^>]*\bselected(?:\s|=|>))[^>]*>",
-        html,
-        flags=re.IGNORECASE,
-    )
-    if selected_entity is None:
-        raise ValueError("Saudi Exchange page does not identify TASI as the selected entity.")
-
-    match = re.search(
-        r"populateDataTable\s*\(\s*JSON\.stringify\s*\(\s*(\[.*?\])\s*\)"
-        r"\s*,\s*['\"]perfSummary['\"]",
-        html,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    if match is None:
-        raise ValueError("Saudi Exchange page does not include the TASI daily performance rows.")
-    try:
-        observations = json.loads(match.group(1))
-    except json.JSONDecodeError as error:
-        raise ValueError("Saudi Exchange TASI performance rows are not valid JSON.") from error
-    if not isinstance(observations, list) or not observations:
-        raise ValueError("Saudi Exchange TASI performance rows contain no observations.")
-
-    def numeric_value(record: dict[str, Any], field: str, *, integer: bool = False) -> float | int | None:
-        raw_value = record.get(field)
-        if raw_value is None or str(raw_value).strip() in {"", "-"}:
-            return None
-        try:
-            value = float(str(raw_value).replace(",", "").strip())
-        except ValueError as error:
-            raise ValueError(f"Saudi Exchange TASI row has an invalid {field}: {raw_value!r}.") from error
-        if not math.isfinite(value) or value < 0:
-            raise ValueError(f"Saudi Exchange TASI row has an invalid {field}: {raw_value!r}.")
-        if integer:
-            if not value.is_integer():
-                raise ValueError(f"Saudi Exchange TASI row has a non-integer {field}: {raw_value!r}.")
-            return int(value)
-        return value
-
-    rows: dict[str, dict[str, Any]] = {}
-    for observation in observations:
-        if not isinstance(observation, dict):
-            raise ValueError("Saudi Exchange TASI data contains an invalid row.")
-        raw_date = observation.get("transactionDate") or observation.get("transactionDateStr")
-        if not isinstance(raw_date, str):
-            raise ValueError(f"Saudi Exchange TASI row has an invalid date: {raw_date!r}.")
-        try:
-            trading_day = datetime.strptime(raw_date, "%Y/%m/%d").date()
-        except ValueError as error:
-            raise ValueError(f"Saudi Exchange TASI row has an invalid date: {raw_date!r}.") from error
-        period = trading_day.isoformat()
-        if period in rows:
-            raise ValueError(f"Saudi Exchange TASI page repeats the close for {period}.")
-
-        close = numeric_value(observation, "previousClosePrice")
-        if close is None or close <= 0:
-            raise ValueError(f"Saudi Exchange TASI row has no valid final close for {period}.")
-        fact = make_fact(
-            "KPI_15",
-            trading_day.year,
-            trading_day.month,
-            close,
-            "index points",
-            "Saudi Exchange Historical Reports - TASI daily performance summary",
-            SAUDI_EXCHANGE_TASI_URL,
-            TASI_REFRESH_NOTE,
-        )
-        fact["PeriodStart"] = fact["PeriodEnd"] = period
-        fact["MonthName"] = trading_day.strftime("%b %d")
-        fact["Open"] = numeric_value(observation, "todaysOpen")
-        fact["High"] = numeric_value(observation, "highPrice")
-        fact["Low"] = numeric_value(observation, "lowPrice")
-        fact["Close"] = close
-        fact["VolumeTraded"] = numeric_value(observation, "volumeTraded", integer=True)
-        fact["TurnoverSAR"] = numeric_value(observation, "turnOver")
-        fact["TradeCount"] = numeric_value(observation, "noOfTrades", integer=True)
-        rows[period] = fact
-    return [rows[period] for period in sorted(rows)]
-
-
-def merge_tasi_history(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    history: dict[str, dict[str, Any]] = {}
-    for group in groups:
-        for fact in group:
-            if fact.get("KPI_ID") != "KPI_15" or not fact.get("PeriodStart"):
-                continue
-            period = str(fact["PeriodStart"]).split("T", 1)[0]
-            normalized = dict(fact)
-            normalized["PeriodStart"] = period
-            normalized["PeriodEnd"] = period
-            normalized["SourceNote"] = TASI_REFRESH_NOTE
-            history[period] = normalized
-    return [history[key] for key in sorted(history)]
-
-
 def extract_datasaudi_tasi(content: bytes) -> list[dict[str, Any]]:
     try:
         payload = json.loads(content)
@@ -1127,151 +1013,20 @@ def extract_datasaudi_capex(content: bytes) -> list[dict[str, Any]]:
     return [rows[period] for period in sorted(rows)]
 
 
-def mof_quarterly_capex_report_urls(fetch, report_pages: dict[int, str] | None = None) -> list[tuple[int, str]]:
-    selected_pages = report_pages or MOF_CAPEX_REPORT_PAGES
-    selected_reports: list[tuple[int, str]] = []
-    for report_year, page_url in sorted(selected_pages.items()):
-        page = fetch(page_url).decode("utf-8", errors="replace")
-        workbook_links = re.findall(r"""href=["']([^"']+\.xlsx[^"']*)["']""", page, flags=re.IGNORECASE)
-        candidates: list[tuple[int, str]] = []
-        for href in workbook_links:
-            decoded_href = unescape(href)
-            workbook_path = unquote(decoded_href.replace("+", " "))
-            match = re.search(r"Q([1-4])\D{0,16}(20\d{2})", workbook_path, flags=re.IGNORECASE)
-            if match is None:
-                match = re.search(r"(20\d{2})\D{0,16}Q([1-4])", workbook_path, flags=re.IGNORECASE)
-                if match is None:
-                    continue
-                linked_year, linked_quarter = int(match.group(1)), int(match.group(2))
-            else:
-                linked_quarter, linked_year = int(match.group(1)), int(match.group(2))
-            if linked_year != report_year:
-                continue
-            clean_href = decoded_href.split("?", maxsplit=1)[0]
-            report_url = urljoin(page_url, clean_href) + "?download=true"
-            candidates.append((linked_quarter, report_url))
-        if not candidates:
-            raise ValueError(f"MOF budget-performance page for {report_year} has no quarterly Excel report.")
-        selected_quarter, selected_url = max(candidates, key=lambda item: item[0])
-        selected_reports.append((report_year, selected_url))
-    return selected_reports
-
-
-def extract_mof_quarterly_capex(content: bytes, source_url: str) -> list[dict[str, Any]]:
-    try:
-        workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
-    except (BadZipFile, InvalidFileException, OSError, ValueError) as error:
-        raise ValueError("MOF budget-performance report is not a valid Excel workbook.") from error
-
-    try:
-        candidates: list[tuple[int, list[dict[str, Any]]]] = []
-        for sheet in workbook.worksheets:
-            if sheet.title.strip().casefold() != "expenditures":
-                continue
-            sheet_rows = list(sheet.iter_rows(values_only=True))
-            for row_index, row in enumerate(sheet_rows):
-                normalized = [
-                    " ".join(str(value).replace("\xa0", " ").casefold().split())
-                    if value is not None else ""
-                    for value in row
-                ]
-                capex_columns = [
-                    index for index, value in enumerate(normalized)
-                    if value == "non-financial assets (capex)"
-                    or value == "الأصول غير المالية (رأسمالي)"
-                ]
-                if not capex_columns:
-                    continue
-
-                for header_index in range(row_index - 1, max(-1, row_index - 16), -1):
-                    header = sheet_rows[header_index]
-                    quarter_columns = {
-                        int(match.group(1)): index
-                        for index, value in enumerate(header)
-                        if isinstance(value, str)
-                        and (match := re.fullmatch(r"\s*Q([1-4])\s*", value, flags=re.IGNORECASE))
-                    }
-                    if not quarter_columns:
-                        continue
-
-                    year_row = sheet_rows[header_index + 1] if header_index + 1 < len(sheet_rows) else ()
-                    facts: list[dict[str, Any]] = []
-                    for quarter, column_index in quarter_columns.items():
-                        raw_year = year_row[column_index] if column_index < len(year_row) else None
-                        if isinstance(raw_year, bool):
-                            continue
-                        if isinstance(raw_year, (int, float)) and math.isfinite(float(raw_year)) and float(raw_year).is_integer():
-                            year = int(raw_year)
-                        elif isinstance(raw_year, str) and (year_match := re.search(r"(?:19|20)\d{2}", raw_year)):
-                            year = int(year_match.group())
-                        else:
-                            continue
-
-                        raw_value = row[column_index] if column_index < len(row) else None
-                        if (
-                            isinstance(raw_value, bool)
-                            or not isinstance(raw_value, (int, float))
-                            or not math.isfinite(float(raw_value))
-                            or raw_value < 0
-                        ):
-                            raise ValueError(
-                                f"MOF capital expenditures has an invalid value for {year} Q{quarter}."
-                            )
-                        facts.append(make_quarter_fact(
-                            "KPI_16_1",
-                            year,
-                            quarter,
-                            float(raw_value),
-                            "SAR million",
-                            "MOF Quarterly Budget Performance Report - Non-financial Assets (CAPEX)",
-                            source_url,
-                            MOF_CAPEX_NOTE,
-                        ))
-                    if facts:
-                        candidates.append((max(fact["Year"] for fact in facts), facts))
-                    break
-
-        if not candidates:
-            raise ValueError("MOF report is missing quarterly capital-expenditure data.")
-        _, latest_year_facts = max(candidates, key=lambda candidate: (candidate[0], len(candidate[1])))
-        return sorted(latest_year_facts, key=lambda fact: fact["PeriodStart"])
-    finally:
-        workbook.close()
-
-
-def sama_pos_report_urls(fetch, full_history: bool = False) -> list[str]:
-    page_url = SAMA_POS_PAGE
-    visited: set[str] = set()
-    urls: list[str] = []
-    while page_url:
-        if page_url in visited:
-            raise ValueError("SAMA POS report list returned a repeated pagination link.")
-        visited.add(page_url)
-        html = fetch(page_url).decode("utf-8", "replace")
-        html = html.replace(r"\u002f", "/")
-        paths = re.findall(r'"FileRef"\s*:\s*"([^"]+\.pdf)"', html, flags=re.IGNORECASE)
-        paths = [path for path in paths if "/statistics/indices/pos_en/" in path.lower()]
-        page_urls = list(dict.fromkeys(
-            urljoin(SAMA_POS_PAGE, quote(path, safe="/%")) for path in paths
-        ))
-        if not page_urls:
-            if not urls:
-                title = re.search(r"<title[^>]*>(.*?)</title>", html, flags=re.IGNORECASE | re.DOTALL)
-                page_title = re.sub(r"\s+", " ", title.group(1)).strip() if title else "unavailable"
-                raise ValueError(
-                    f"SAMA POS page did not contain weekly report PDF links "
-                    f"(title={page_title!r}, response length={len(html)})."
-                )
-            raise ValueError("A SAMA POS report-list page contained no weekly report PDF links.")
-        urls.extend(url for url in page_urls if url not in urls)
-        if not full_history:
-            break
-        next_page = re.search(r'"NextHref"\s*:\s*"([^"]+)"', html, flags=re.IGNORECASE)
-        if not next_page:
-            break
-        next_href = json.loads(f'"{next_page.group(1)}"')
-        page_url = urljoin(SAMA_POS_PAGE, next_href)
-    return urls if full_history else urls[:10]
+def sama_pos_report_urls(fetch) -> list[str]:
+    html = fetch(SAMA_POS_PAGE).decode("utf-8", "replace")
+    html = html.replace(r"\u002f", "/")
+    paths = re.findall(r'"FileRef"\s*:\s*"([^"]+\.pdf)"', html, flags=re.IGNORECASE)
+    paths = [path for path in paths if "/statistics/indices/pos_en/" in path.lower()]
+    urls = list(dict.fromkeys(urljoin(SAMA_POS_PAGE, path) for path in paths))
+    if not urls:
+        title = re.search(r"<title[^>]*>(.*?)</title>", html, flags=re.IGNORECASE | re.DOTALL)
+        page_title = re.sub(r"\s+", " ", title.group(1)).strip() if title else "unavailable"
+        raise ValueError(
+            f"SAMA POS page did not contain weekly report PDF links "
+            f"(title={page_title!r}, response length={len(html)})."
+        )
+    return urls[:10]
 
 
 def extract_sama_pos_pdf(content: bytes, source_url: str) -> list[dict[str, Any]]:
@@ -1287,136 +1042,25 @@ def extract_sama_pos_pdf(content: bytes, source_url: str) -> list[dict[str, Any]
 
 
 def extract_sama_pos_text(text: str, source_url: str) -> list[dict[str, Any]]:
-    text = text.replace("\xa0", " ")
-    text = re.sub(r"[\u2010-\u2015\u2212]", "-", text)
-    date_token = r"\d{1,2}(?:\s+[A-Za-z]{3})?(?:,\s*\d{2}|\s+\d{4})?"
-    period_pattern = (
-        rf"({date_token})\s*-\s*({date_token})"
-    )
-    report_date_match = re.search(
-        r"(\d{1,2})(?:st|nd|rd|th)?[\s_-]*([A-Za-z]{3,9})[,\s_-]*(20\d{2})",
-        unquote(source_url),
-        flags=re.IGNORECASE,
-    )
-    years_to_date = re.findall(r"\bYear to Date\s+(\d{4})\b", text, flags=re.IGNORECASE)
-    reference_year = int(years_to_date[-1]) if years_to_date else None
-    report_date = None
-    if report_date_match:
-        month_format = "%b" if len(report_date_match.group(2)) == 3 else "%B"
-        report_date = datetime.strptime(
-            f"{report_date_match.group(1)} {report_date_match.group(2)} "
-            f"{report_date_match.group(3)}",
-            f"%d {month_format} %Y",
-        ).date()
-    else:
-        report_note = re.search(
-            r"\bNote:\s*Until\s+([A-Za-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?"
-            r"(?:,\s*(20\d{2}))?",
-            text,
-            flags=re.IGNORECASE,
-        )
-        note_year = int(report_note.group(3)) if report_note and report_note.group(3) else reference_year
-        if report_note and note_year:
-            month_format = "%b" if len(report_note.group(1)) == 3 else "%B"
-            report_date = datetime.strptime(
-                f"{report_note.group(2)} {report_note.group(1)} {note_year}",
-                f"%d {month_format} %Y",
-            ).date()
-    reference_year = report_date.year if report_date else int(years_to_date[-1]) if years_to_date else None
-
-    def period_range(period: tuple[str, str]) -> tuple[date, date]:
-        def components(value: str) -> tuple[int, int | None, int | None]:
-            match = re.fullmatch(
-                r"(\d{1,2})(?:\s+([A-Za-z]{3}))?(?:(?:,\s*(\d{2}))|(?:\s+(\d{4})))?",
-                value,
-            )
-            if not match:
-                raise ValueError("SAMA POS report contains an invalid weekly date.")
-            day = int(match.group(1))
-            month = datetime.strptime(match.group(2), "%b").month if match.group(2) else None
-            year_text = match.group(3) or match.group(4)
-            year = (
-                datetime.strptime(year_text, "%y").year
-                if year_text and len(year_text) == 2
-                else int(year_text) if year_text else None
-            )
-            return day, month, year
-
-        start_day, start_month, start_year = components(period[0])
-        end_day, end_month, end_year = components(period[1])
-        if start_month is None and end_month is None:
-            if not report_date:
-                raise ValueError("SAMA POS report dates omit months and provide no report date.")
-            if end_day < start_day:
-                end_month = report_date.month
-                start_month = (end_month - 2) % 12 + 1
-            else:
-                start_month = end_month = report_date.month
-        elif start_month is None:
-            start_month = end_month - int(start_day > end_day)
-            if start_month == 0:
-                start_month = 12
-        elif end_month is None:
-            end_month = start_month + int(end_day < start_day)
-            if end_month == 13:
-                end_month = 1
-        if end_year is None:
-            if report_date:
-                end_year = report_date.year - int(
-                    (end_month, end_day) > (report_date.month, report_date.day)
-                )
-            elif reference_year:
-                end_year = reference_year
-            else:
-                raise ValueError("SAMA POS report dates omit a year and provide no year reference.")
-        if start_year is None:
-            start_year = end_year - int((start_month, start_day) > (end_month, end_day))
-        return date(start_year, start_month, start_day), date(end_year, end_month, end_day)
-
-    period_sequences = []
-    period_matches = []
-    for line in text.splitlines():
-        line_periods = [
-            tuple(re.sub(r"\s+", " ", value).strip() for value in period)
-            for period in re.findall(period_pattern, line)
-            if any(re.search(r"[A-Za-z]{3}", value) for value in period)
-        ]
-        period_matches.extend(line_periods)
-        if len(line_periods) >= 2:
-            period_sequences.append(line_periods)
-    descending_sequence = next(
-        (
-            sequence for sequence in reversed(period_sequences)
-            if all(
-                period_range(sequence[index])[0] > period_range(sequence[index + 1])[0]
-                for index in range(len(sequence) - 1)
-            )
-        ),
-        None,
-    )
-    if descending_sequence:
-        periods = sorted(
-            set(period_matches),
-            key=lambda period: period_range(period)[0],
-            reverse=True,
-        )[:4]
-    elif period_sequences and len(period_sequences[-1]) >= 4:
-        periods = period_sequences[-1][-4:]
-    else:
-        periods = list(dict.fromkeys(period_matches))
-    total = re.search(
-        r"(?m)^\s*Total[ \t]*(?:\r?\n[ \t]*)?([^\r\n]+)",
+    periods = re.findall(
+        r"(\d{1,2}\s+[A-Za-z]{3},\s*\d{2})\s*-\s*(\d{1,2}\s+[A-Za-z]{3},\s*\d{2})",
         text,
     )
+    total = re.search(r"(?m)^\s*Total\s+(.+)$", text)
     if len(periods) != 4 or not total:
         raise ValueError("SAMA POS report is missing its four weekly periods or total activity row.")
 
-    total_row = re.sub(r"(?<=\d),\s+(?=\d)", ",", total.group(1))
-    values = re.findall(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?", total_row)
+    values = re.findall(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?", total.group(1))
     if len(values) < 8:
         raise ValueError("SAMA POS total row does not contain four count/value pairs.")
     try:
-        date_ranges = [period_range(period) for period in periods]
+        date_ranges = [
+            (
+                datetime.strptime(start.replace(", ", ","), "%d %b,%y").date(),
+                datetime.strptime(end.replace(", ", ","), "%d %b,%y").date(),
+            )
+            for start, end in periods
+        ]
         pairs = [(float(values[index].replace(",", "")), float(values[index + 1].replace(",", "")))
                  for index in range(0, 8, 2)]
     except ValueError as error:
@@ -1733,6 +1377,87 @@ def extract_building_permits(content: bytes, source_url: str) -> list[dict[str, 
     return result
 
 
+def extract_business_confidence(content: bytes, source_url: str) -> list[dict[str, Any]]:
+    try:
+        workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+    except Exception as error:
+        raise ValueError(f"Unable to read GASTAT Business Confidence Index workbook: {error}") from error
+
+    try:
+        facts: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, str]] = set()
+        has_overall_index = False
+        has_overall_change = False
+        for sheet_name, table_name, measure, unit, multiplier in (
+            ("2", "Table 2", "Index Value", "index points", 1.0),
+            ("3", "Table 3", "Monthly Rate of Change", "percent", 100.0),
+        ):
+            if sheet_name not in workbook.sheetnames:
+                raise ValueError(f"GASTAT Business Confidence Index workbook has no {table_name} time series.")
+            rows = list(workbook[sheet_name].iter_rows(values_only=True))
+            if len(rows) < 9:
+                raise ValueError(f"GASTAT Business Confidence Index {table_name} is missing its period or series rows.")
+            periods = {
+                index: value.date() if isinstance(value, datetime) else value
+                for index, value in enumerate(rows[7])
+                if index >= 2 and isinstance(value, (date, datetime))
+            }
+            if not periods:
+                raise ValueError(f"GASTAT Business Confidence Index {table_name} contains no monthly periods.")
+
+            for row in rows[8:]:
+                series = row[1] if len(row) > 1 else None
+                if not isinstance(series, str) or not re.search(
+                    r"Business\s+Confidence\s+Index", series, re.IGNORECASE
+                ):
+                    continue
+                series = series.strip()
+                for index, period in periods.items():
+                    if index >= len(row):
+                        continue
+                    raw_value = row[index]
+                    if raw_value is None or (
+                        isinstance(raw_value, str) and raw_value.strip() in {"", "-", "–", "—"}
+                    ):
+                        continue
+                    if isinstance(raw_value, bool):
+                        raise ValueError(f"Invalid BCI {measure} for {series} in {period:%Y-%m}.")
+                    try:
+                        value = float(str(raw_value).replace(",", "").replace("*", "").strip()) * multiplier
+                    except (TypeError, ValueError) as error:
+                        raise ValueError(f"Invalid BCI {measure} for {series} in {period:%Y-%m}.") from error
+                    key = (period.isoformat(), series, measure)
+                    if key in seen:
+                        raise ValueError(
+                            f"GASTAT Business Confidence Index repeats {series} {measure} for {period:%Y-%m}."
+                        )
+                    seen.add(key)
+                    facts.append(make_fact(
+                        "KPI_21",
+                        period.year,
+                        period.month,
+                        value,
+                        unit,
+                        f"GASTAT BCI {table_name} - {series} - {measure}",
+                        source_url,
+                        f"{GASTAT_BCI_NOTE} Series: {series}; measure: {measure}."
+                        + (" Source ratio converted to percent." if multiplier != 1 else ""),
+                        "Preliminary" if isinstance(raw_value, str) and "*" in raw_value else "Reported",
+                    ))
+                    if re.search(r"\bOverall\b", series, re.IGNORECASE):
+                        if measure == "Index Value":
+                            has_overall_index = True
+                        else:
+                            has_overall_change = True
+        if not facts or not has_overall_index or not has_overall_change:
+            raise ValueError(
+                "GASTAT Business Confidence Index workbook is missing the overall index or rate-of-change series."
+            )
+        return sorted(facts, key=lambda fact: (fact["PeriodStart"], fact["SourceTable"]))
+    finally:
+        workbook.close()
+
+
 class MartService:
     def __init__(self, workbook_path: Path, refresh_minutes: int) -> None:
         self.workbook_path = workbook_path
@@ -1744,19 +1469,12 @@ class MartService:
         self._last_error: str | None = None
         self._next_refresh: str | None = None
         self._refresh_states: dict[str, dict[str, Any]] = {}
-        self._kpi02_history_complete = False
         self.refresh()
 
-    def refresh(
-        self,
-        live: bool = False,
-        kpi02_history_complete: bool | None = None,
-    ) -> dict[str, Any]:
+    def refresh(self, live: bool = False) -> dict[str, Any]:
         with self._lock:
             if self._refreshing:
                 return {"ok": False, "message": "A refresh is already running."}
-            if kpi02_history_complete is not None:
-                self._kpi02_history_complete = kpi02_history_complete
             self._refreshing = True
         started = time.monotonic()
         try:
@@ -1773,35 +1491,24 @@ class MartService:
                 for item in data["catalog"]:
                     kpi_id = item["KPI_ID"]
                     excluded = kpi_id == "KPI_10"
-                    paused = kpi_id == "KPI_14"
                     has_data = counts.get(kpi_id, 0) > 0
                     self._refresh_states[kpi_id] = {
-                        "status": "paused" if paused else "green" if has_data and not excluded else "red",
+                        "status": "green" if has_data and not excluded else "red",
                         "label": (
-                            "Paused by request"
-                            if paused
-                            else
                             "Excluded by request"
                             if excluded
                             else "Snapshot loaded; awaiting live extraction"
                             if has_data
                             else "No observations loaded"
                         ),
-                        "note": (
-                            "Live Investing.com refresh is paused by request; retained observations remain available."
-                            if paused
-                            else "Live provider extraction has not run yet."
-                        ),
+                        "note": "Live provider extraction has not run yet.",
                         "checkedAt": timestamp,
                     }
                 self._next_refresh = (
                     datetime.now(RIYADH_TZ) + timedelta(minutes=self.refresh_minutes)
                 ).isoformat(timespec="seconds")
             if live:
-                self._extract_live_sources(
-                    timestamp,
-                    full_kpi02_history=not self._kpi02_history_complete,
-                )
+                self._extract_live_sources(timestamp)
             return {
                 "ok": True,
                 "lastRefresh": timestamp,
@@ -1823,7 +1530,7 @@ class MartService:
             with self._lock:
                 self._refreshing = False
 
-    def _extract_live_sources(self, timestamp: str, full_kpi02_history: bool = False) -> None:
+    def _extract_live_sources(self, timestamp: str) -> None:
         with self._lock:
             sources = dict(self._data["sources"])
             existing_facts = list(self._data["facts"])
@@ -1875,110 +1582,37 @@ class MartService:
             errors["KPI_16"] = str(error)
 
         try:
-            mof_capex_facts: dict[tuple[int, int], dict[str, Any]] = {}
-            for report_year, report_url in mof_quarterly_capex_report_urls(fetch):
-                report_facts = extract_mof_quarterly_capex(fetch(report_url), report_url)
-                for fact in report_facts:
-                    if fact["Year"] != report_year:
-                        raise ValueError(
-                            f"MOF quarterly report page for {report_year} returned data for {fact['Year']}."
-                        )
-                    period = (fact["Year"], int(fact["MonthName"][1:]))
-                    if period in mof_capex_facts:
-                        raise ValueError(
-                            f"MOF budget-performance reports repeat capital expenditures for "
-                            f"{period[0]} Q{period[1]}."
-                        )
-                    mof_capex_facts[period] = fact
-            if not mof_capex_facts:
-                raise ValueError("MOF budget-performance reports contain no quarterly capital-expenditure data.")
-            extracted["KPI_16_1"] = sorted(
-                mof_capex_facts.values(),
-                key=lambda fact: fact["PeriodStart"],
-            )
-            notes["KPI_16_1"] = MOF_CAPEX_NOTE
-        except (OSError, ValueError, KeyError, IndexError) as error:
-            errors["KPI_16_1"] = str(error)
-
-        try:
-            recent_tasi = extract_saudi_exchange_tasi(download_saudi_exchange_tasi_page())
-            previous = json.loads(
-                download_bytes(
-                    PUBLISHED_KPI_URL.format(kpi_id="KPI_15") + f"?t={int(time.time())}"
+            cds = extract_investing_cds(fetch(INVESTING_CDS_URL))
+            published_history: list[dict[str, Any]] = []
+            try:
+                previous = json.loads(
+                    download_bytes(PUBLISHED_KPI_URL.format(kpi_id="KPI_14") + f"?t={int(time.time())}")
                 )
-            )
-            if not isinstance(previous, dict) or not isinstance(previous.get("data"), list):
-                raise ValueError("Published KPI 15 history has an invalid data format.")
-            published_history = previous["data"]
-            if not any(
-                isinstance(fact, dict) and fact.get("KPI_ID") == "KPI_15"
-                for fact in published_history
-            ):
-                raise ValueError("Published KPI 15 history contains no daily observations.")
-            extracted["KPI_15"] = merge_tasi_history(
-                existing_facts,
-                published_history,
-                recent_tasi,
-            )
-            latest_tasi = recent_tasi[-1]
-            notes["KPI_15"] = (
-                f"Updated {len(recent_tasi)} recent daily closes from the Saudi Exchange; "
-                f"latest final close is {latest_tasi['Value']} index points on {latest_tasi['PeriodEnd']}. "
-                "Existing daily history was retained."
+                published_history = previous.get("data", [])
+            except (OSError, ValueError, AttributeError):
+                pass
+            extracted["KPI_14"] = merge_cds_history(existing_facts, published_history, cds)
+            notes["KPI_14"] = (
+                "Extracted daily closes of the Saudi Arabia 5-year USD CDS from Investing.com "
+                f"({INVESTING_CDS_PAGE}); the page exposes roughly one month, so history accumulates "
+                "across refreshes. Existing workbook history, including the one-time initial CSV load, "
+                "is retained."
             )
         except (OSError, ValueError, KeyError, IndexError) as error:
-            errors["KPI_15"] = str(error)
+            errors["KPI_14"] = str(error)
 
         try:
-            report_urls = sama_pos_report_urls(fetch, full_history=full_kpi02_history)
             pos_facts: dict[tuple[str, str], dict[str, Any]] = {}
-            report_errors: list[tuple[str, str]] = []
-
-            def extract_report(report_url: str) -> tuple[str, list[dict[str, Any]]]:
-                for attempt in range(2):
-                    try:
-                        return report_url, extract_sama_pos_pdf(fetch(report_url), report_url)
-                    except OSError:
-                        if attempt == 1:
-                            raise
-                        time.sleep(1)
-                raise RuntimeError(f"Unable to extract SAMA POS report: {report_url}")
-
-            with ThreadPoolExecutor(max_workers=4) as executor:
-                report_futures = {
-                    executor.submit(extract_report, report_url): report_url
-                    for report_url in report_urls
-                }
-                for future in as_completed(report_futures):
-                    report_url = report_futures[future]
-                    try:
-                        _, report_facts = future.result()
-                    except (OSError, ValueError, KeyError, IndexError) as error:
-                        report_errors.append((report_url, str(error)))
-                        continue
-                    for fact in report_facts:
-                        pos_facts.setdefault((fact["PeriodStart"], fact["SourceTable"]), fact)
-            if report_errors:
-                failures = "; ".join(
-                    f"{url.rsplit('/', 1)[-1]}: {error}"
-                    for url, error in report_errors[:5]
-                )
-                raise ValueError(
-                    f"Could not extract {len(report_errors)} of {len(report_urls)} SAMA POS reports. "
-                    f"Examples: {failures}"
-                )
+            for report_url in sama_pos_report_urls(fetch):
+                for fact in extract_sama_pos_pdf(fetch(report_url), report_url):
+                    pos_facts.setdefault((fact["PeriodStart"], fact["SourceTable"]), fact)
             extracted["KPI_02"] = sorted(
                 pos_facts.values(),
                 key=lambda fact: (fact["PeriodStart"], fact["SourceTable"]),
             )
             notes["KPI_02"] = (
-                "Loaded all available historical weekly POS reports from SAMA's paginated archive; "
-                "weekly transaction counts and values are retained as separate observations. "
-                "Subsequent refreshes update recent reports and preserve the accumulated history. "
-                "Source page: https://www.sama.gov.sa/en-US/Statistics/Indices/Pages/POS.aspx"
-                if full_kpi02_history else
-                "Updated the latest SAMA weekly POS reports while preserving the full previously loaded history; "
-                "weekly transaction counts and values are separate observations. "
+                "Extracted the weekly total transaction count and value from SAMA POS reports; "
+                "both measures are retained as separate observations. "
                 "Source page: https://www.sama.gov.sa/en-US/Statistics/Indices/Pages/POS.aspx"
             )
         except (OSError, ValueError, KeyError, IndexError) as error:
@@ -2036,6 +1670,14 @@ class MartService:
             errors["KPI_13"] = str(error)
 
         try:
+            bci_page = download_bytes(GASTAT_BCI_SOURCE_PAGE)
+            bci_url = latest_bci_workbook_url(bci_page)
+            extracted["KPI_21"] = extract_business_confidence(fetch(bci_url), bci_url)
+            notes["KPI_21"] = GASTAT_BCI_NOTE
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            errors["KPI_21"] = str(error)
+
+        try:
             bulletin_url = latest_sama_bulletin_url(download_bytes(SAMA_KPI06_SOURCE_PAGE))
             extracted["KPI_06"] = extract_sama_private_imports(fetch(bulletin_url), bulletin_url)
             notes["KPI_06"] = KPI06_NOTE
@@ -2044,26 +1686,12 @@ class MartService:
 
         replace_ids = {
             "KPI_01", "KPI_02", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
-            "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1"
+            "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_14", "KPI_16", "KPI_21"
         }
         successful = {
             kpi_id: rows for kpi_id, rows in extracted.items()
             if kpi_id in replace_ids and rows and kpi_id not in errors
         }
-        if "KPI_02" in successful:
-            pos_facts_by_period = {
-                (fact.get("PeriodStart"), fact.get("SourceTable")): fact
-                for fact in existing_facts
-                if fact.get("KPI_ID") == "KPI_02"
-            }
-            pos_facts_by_period.update({
-                (fact.get("PeriodStart"), fact.get("SourceTable")): fact
-                for fact in successful["KPI_02"]
-            })
-            successful["KPI_02"] = sorted(
-                pos_facts_by_period.values(),
-                key=lambda fact: (fact["PeriodStart"], fact["SourceTable"]),
-            )
         replacement_facts = [row for rows in successful.values() for row in rows]
         with self._lock:
             self._data["facts"] = [
@@ -2076,30 +1704,16 @@ class MartService:
                     self._data["sources"].setdefault(kpi_id, {"KPI_ID": kpi_id})["ExtractedDataURL"] = itr_source_url
             if "KPI_16" in successful:
                 self._data["sources"].setdefault("KPI_16", {"KPI_ID": "KPI_16"})["ExtractedDataURL"] = DATASAUDI_CAPEX_URL
-            if "KPI_16_1" in successful:
-                self._data["sources"].setdefault("KPI_16_1", {"KPI_ID": "KPI_16_1"})[
-                    "ExtractedDataURL"
-                ] = MOF_BUDGET_PERFORMANCE_PAGE
             if "KPI_13" in successful:
                 self._data["sources"].setdefault("KPI_13", {"KPI_ID": "KPI_13"})["ExtractedDataURL"] = permits_url
+            if "KPI_21" in successful:
+                self._data["sources"].setdefault("KPI_21", {"KPI_ID": "KPI_21"})["ExtractedDataURL"] = bci_url
             if "KPI_06" in successful:
                 self._data["sources"].setdefault("KPI_06", {"KPI_ID": "KPI_06"})["ExtractedDataURL"] = bulletin_url
-            for kpi_id in (
-                *DATABASE_REPORT_URLS,
-                "KPI_06",
-                "KPI_08",
-                "KPI_11",
-                "KPI_15",
-                "KPI_16",
-                "KPI_16_1",
-            ):
+            for kpi_id in (*DATABASE_REPORT_URLS, "KPI_06", "KPI_08", "KPI_11", "KPI_16", "KPI_21"):
                 if kpi_id in successful:
                     periods = sorted(
-                        str(row["PeriodStart"])[:10]
-                        if kpi_id == "KPI_15"
-                        else f"{row['Year']}"
-                        if row.get("Month") is None and row.get("MonthName") == "Annual"
-                        else f"{row['Year']}-{row['MonthName']}"
+                        f"{row['Year']}-{row['MonthName']}"
                         if row.get("Month") is None and re.fullmatch(r"Q[1-4]", str(row.get("MonthName")))
                         else row["PeriodStart"][:7]
                         for row in successful[kpi_id]
@@ -2115,27 +1729,15 @@ class MartService:
                     item["API_or_DataRoute"] = f"GASTAT monthly ITR workbook: {itr_source_url}"
                 if kpi_id == "KPI_16" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"DataSaudi Public Finances API: {DATASAUDI_CAPEX_URL}"
-                if kpi_id == "KPI_16_1" and kpi_id in successful:
-                    item["API_or_DataRoute"] = (
-                        f"MOF quarterly budget-performance reports: {MOF_BUDGET_PERFORMANCE_PAGE}"
-                    )
                 if kpi_id == "KPI_13" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"GASTAT STS workbook: {permits_url}"
+                if kpi_id == "KPI_21" and kpi_id in successful:
+                    item["API_or_DataRoute"] = f"GASTAT BCI workbook: {bci_url}"
                 if kpi_id == "KPI_10":
                     self._refresh_states[kpi_id] = {
                         "status": "red",
                         "label": "Excluded by request",
                         "note": "MISA extraction remains excluded per user instruction.",
-                        "checkedAt": timestamp,
-                    }
-                elif kpi_id == "KPI_14":
-                    self._refresh_states[kpi_id] = {
-                        "status": "paused",
-                        "label": "Paused by request",
-                        "note": (
-                            "Live Investing.com refresh is paused by request; "
-                            "previously collected daily observations are retained."
-                        ),
                         "checkedAt": timestamp,
                     }
                 elif kpi_id in errors:
@@ -2146,16 +1748,11 @@ class MartService:
                         "checkedAt": timestamp,
                     }
                 elif kpi_id in successful:
-                    if kpi_id == "KPI_02" and full_kpi02_history:
-                        self._kpi02_history_complete = True
                     self._refresh_states[kpi_id] = {
                         "status": "green",
                         "label": "Live extraction succeeded",
                         "note": notes.get(kpi_id, "Extracted from the configured official source workbook."),
                         "checkedAt": timestamp,
-                        "historicalHistoryComplete": (
-                            self._kpi02_history_complete if kpi_id == "KPI_02" else None
-                        ),
                     }
                 elif kpi_id == "KPI_15" and any(
                     fact.get("KPI_ID") == "KPI_15" for fact in self._data["facts"]
@@ -2194,16 +1791,12 @@ class MartService:
 
         counts: dict[str, int] = {}
         latest: dict[str, str] = {}
-        latest_facts: dict[str, list[dict[str, Any]]] = {}
         for fact in facts:
             kpi_id = fact["KPI_ID"]
             counts[kpi_id] = counts.get(kpi_id, 0) + 1
             period = fact.get("PeriodEnd") or fact.get("PeriodStart") or ""
             if period and period > latest.get(kpi_id, ""):
                 latest[kpi_id] = period
-                latest_facts[kpi_id] = [fact]
-            elif period and period == latest.get(kpi_id):
-                latest_facts.setdefault(kpi_id, []).append(fact)
 
         kpis = []
         for item in catalog:
@@ -2213,9 +1806,7 @@ class MartService:
             arabic_name = item.get("KPI_Name_Arabic")
             if not arabic_name or "?" in str(arabic_name):
                 arabic_name = item.get("KPI_Name_Original")
-            frequency = item.get("Frequency_or_TimeFrame")
-            if frequency and "?" in str(frequency) and "/" in str(frequency):
-                frequency = str(frequency).rsplit("/", 1)[-1].strip()
+            frequency = normalize_frequency(item.get("Frequency_or_TimeFrame"))
             is_excluded = kpi_id == "KPI_10" or "Excluded" in declared_status
             state = refresh_states.get(kpi_id, {})
             status = state.get("status", "green" if count and not is_excluded else "red")
@@ -2230,7 +1821,7 @@ class MartService:
                     "frequency": frequency,
                     "extractionStatus": declared_status,
                     "observationCount": count,
-                    "latestObservation": latest.get(kpi_id),                     "latestValues": [                         {                             "value": fact.get("Value"),                             "unit": fact.get("Unit"),                             "sourceTable": fact.get("SourceTable"),                         }                         for fact in latest_facts.get(kpi_id, [])                     ],
+                    "latestObservation": latest.get(kpi_id),
                     "refreshStatus": status,
                     "refreshLabel": state.get("label") or (
                         "Excluded by request" if is_excluded else
@@ -2238,15 +1829,12 @@ class MartService:
                     ),
                     "refreshNote": state.get("note") or item.get("ExtractionNote") or source.get("ExtractionNote"),
                     "lastChecked": state.get("checkedAt"),
-                    "historicalHistoryComplete": (
-                        self._kpi02_history_complete if kpi_id == "KPI_02" else None
-                    ),
                     "observedFrom": source.get("ObservedFrom"),
                     "observedTo": source.get("ObservedTo"),
                     "sourceAccessStatus": source.get("ExtractionStatus"),
                     "liveExtractionConfigured": kpi_id in {
                         "KPI_01", "KPI_02", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
-                        "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1"
+                        "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_14", "KPI_16", "KPI_21"
                     },
                 }
             )
@@ -2266,79 +1854,29 @@ class MartService:
                 "from GASTAT for KPIs 05, 07, and 12 (fixed database-report routes), reads the newest monthly "
                 "ITR workbook for KPIs 08 and 11 and the newest monthly STS workbook for KPI 13 from their "
                 "GASTAT statistics pages, and uses DataSaudi's Ministry of Finance "
-                "quarterly capital-expenditure series for KPI 16 and the separate quarterly MOF "
-                "budget-performance reports for KPI 16.1. KPI 15 updates recent final daily closes from the "
-                "Saudi Exchange Historical Reports page and merges them into its retained daily history. "
-                "KPI 14 live refresh is paused by request; its existing observations remain available. "
+                "quarterly capital-expenditure series for KPI 16. KPI 15 contains a one-time daily "
+                "Saudi Exchange historical baseline; automated refresh is unavailable because the source "
+                "page returns HTTP 403 to unattended requests. KPI 21 is extracted from the newest "
+                "monthly GASTAT Business Confidence Index workbook. "
                 "Other KPIs need verified provider-specific connectors."
             ),
             "factCount": len(facts),
         }
 
-    def _with_kpi_names(self, facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        with self._lock:
-            names = {
-                item["KPI_ID"]: KPI_NAMES_EN.get(item["KPI_ID"], item.get("KPI_Name_Original"))
-                for item in self._data["catalog"]
-            }
-        return [
-            {
-                **fact,
-                "KPI_Name": KPI_NAMES_EN.get(fact["KPI_ID"], names.get(fact["KPI_ID"])),
-            }
-            for fact in facts
-        ]
-
     def facts_for(self, kpi_id: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
             facts = list(self._data["facts"])
+            frequencies = {
+                item["KPI_ID"]: normalize_frequency(item.get("Frequency_or_TimeFrame"))
+                for item in self._data["catalog"]
+                if item.get("KPI_ID")
+            }
         if kpi_id:
             facts = [row for row in facts if row["KPI_ID"] == kpi_id]
-        return self._with_kpi_names(facts)
-
-    def retain_last_known_facts(self, previously_published_facts: list[dict[str, Any]]) -> None:
-        with self._lock:
-            catalog_kpi_ids = {item["KPI_ID"] for item in self._data["catalog"]}
-            fallback_kpi_ids = {
-                kpi_id
-                for kpi_id in catalog_kpi_ids
-                if kpi_id == "KPI_02"
-                or (
-                    self._refresh_states.get(kpi_id, {}).get("status") in {"red", "paused"}
-                    and self._refresh_states.get(kpi_id, {}).get("label") != "Excluded by request"
-                )
-            }
-            previous_by_kpi: dict[str, list[dict[str, Any]]] = {}
-            for fact in previously_published_facts:
-                kpi_id = fact.get("KPI_ID")
-                if kpi_id in fallback_kpi_ids:
-                    previous_by_kpi.setdefault(kpi_id, []).append(fact)
-
-            def latest_period(facts: list[dict[str, Any]]) -> str:
-                return max((fact.get("PeriodEnd") or fact.get("PeriodStart") or ""
-                            for fact in facts), default="")
-
-            for kpi_id, previous in previous_by_kpi.items():
-                current = [fact for fact in self._data["facts"] if fact["KPI_ID"] == kpi_id]
-                if kpi_id == "KPI_02":
-                    merged = {
-                        (fact.get("PeriodStart"), fact.get("SourceTable")): fact
-                        for fact in previous
-                    }
-                    merged.update({
-                        (fact.get("PeriodStart"), fact.get("SourceTable")): fact
-                        for fact in current
-                    })
-                    self._data["facts"] = [
-                        fact for fact in self._data["facts"] if fact["KPI_ID"] != kpi_id
-                    ] + sorted(
-                        merged.values(),
-                        key=lambda fact: (fact["PeriodStart"], fact["SourceTable"]),
-                    )
-                elif not current or latest_period(previous) >= latest_period(current):
-                    self._data["facts"] = [
-                        fact for fact in self._data["facts"] if fact["KPI_ID"] != kpi_id
-                    ] + previous
+        return [
+            {**row, "Frequency": row.get("Frequency") or frequencies.get(row["KPI_ID"])}
+            for row in facts
+        ]
 
     def workbook_path_for_export(self) -> Path:
         return self.workbook_path
@@ -2348,11 +1886,26 @@ class MartService:
         with self._lock:
             components = list(self._data.get("components", []))
             export_components = list(self._data.get("kpi08_components", []))
-        components = self._with_kpi_names(components)
-        export_components = self._with_kpi_names(export_components)
+            frequencies = {
+                item["KPI_ID"]: normalize_frequency(item.get("Frequency_or_TimeFrame"))
+                for item in self._data["catalog"]
+                if item.get("KPI_ID")
+            }
         workbook = Workbook()
         workbook.remove(workbook.active)
         used_names: set[str] = set()
+
+        def add_component_frequency(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [
+                {**row, "Frequency": row.get("Frequency") or frequencies.get(row.get("KPI_ID"))}
+                for row in rows
+            ]
+
+        def headers_with_frequency(headers: list[str]) -> list[str]:
+            if "Frequency" in headers:
+                return headers
+            index = headers.index("KPI_ID") + 1 if "KPI_ID" in headers else len(headers)
+            return [*headers[:index], "Frequency", *headers[index:]]
 
         def add_table(sheet_name: str, rows: list[dict[str, Any]], headers: list[str]) -> None:
             # Drop columns with no values; keep the core columns when there is no data.
@@ -2376,16 +1929,24 @@ class MartService:
                 sheet.column_dimensions[get_column_letter(index)].width = min(max(width + 2, 10), 60)
 
         for kpi_id in KPI_NAMES_EN:
-            number = kpi_id[4:]
+            number = kpi_id.split("_")[1]
             add_table(
                 f"KPI_{number}_{KPI_SHEET_SLUGS[kpi_id]}",
                 [r for r in facts if r["KPI_ID"] == kpi_id],
                 list(FACT_EXPORT_HEADERS),
             )
         if components:
-            add_table("KPI_07_BEC_Detail", components, list(components[0]))
+            add_table(
+                "KPI_07_BEC_Detail",
+                add_component_frequency(components),
+                headers_with_frequency(list(components[0])),
+            )
         if export_components:
-            add_table("KPI_08_Components", export_components, list(export_components[0]))
+            add_table(
+                "KPI_08_Components",
+                add_component_frequency(export_components),
+                headers_with_frequency(list(export_components[0])),
+            )
         buffer = BytesIO()
         workbook.save(buffer)
         return buffer.getvalue()
