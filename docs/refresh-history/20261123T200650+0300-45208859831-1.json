@@ -27,7 +27,7 @@
     "entries": [
       {
         "timestamp": "2026-11-23T20:06:52+03:00",
-        "kpiId": "KPI_01",
+        "kpiId": "KPI_17",
         "kpiName": "Purchasing Managers' Index (PMI)",
         "status": "green",
         "label": "Live extraction succeeded",
@@ -37,7 +37,7 @@
       },
       {
         "timestamp": "2026-11-23T20:06:52+03:00",
-        "kpiId": "KPI_02",
+        "kpiId": "KPI_18",
         "kpiName": "Point-of-sale transactions (POS)",
         "status": "green",
         "label": "Live extraction succeeded",
