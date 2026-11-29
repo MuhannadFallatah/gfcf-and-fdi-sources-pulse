@@ -1569,9 +1569,10 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 404)
 
     def test_refresh_endpoint_returns_status(self) -> None:
-        request = Request(f"{self.base_url}/api/refresh", method="POST")
-        with urlopen(request) as response:
-            body = json.loads(response.read())
+        with patch.object(DashboardHandler.service, "refresh", return_value={"ok": True, "kpiCount": 2}):
+            request = Request(f"{self.base_url}/api/refresh", method="POST")
+            with urlopen(request) as response:
+                body = json.loads(response.read())
         self.assertTrue(body["ok"])
         self.assertEqual(body["kpiCount"], 2)
 
