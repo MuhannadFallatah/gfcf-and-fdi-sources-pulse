@@ -20,6 +20,7 @@ DATA = DOCS / "data"
 REFRESH_MINUTES = max(1, int(os.environ.get("KPI_REFRESH_MINUTES", "1440")))
 PUBLISHED_STATUS_URL = "https://muhannadfallatah.github.io/saudi-kpi-dashboard/data/status.json"
 PUBLISHED_FACTS_URL = "https://muhannadfallatah.github.io/saudi-kpi-dashboard/data/facts.json"
+LEGACY_KPI_IDS = {"KPI_01": "KPI_17", "KPI_02": "KPI_18"}
 
 
 def write_json(path: Path, payload: object) -> None:
@@ -29,6 +30,73 @@ def write_json(path: Path, payload: object) -> None:
         encoding="utf-8",
     )
     temporary.replace(path)
+
+
+def renumber_kpi_payload(
+    status: dict[str, Any],
+    facts: list[dict[str, Any]],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    for kpi in status.get("kpis", []):
+        if isinstance(kpi, dict) and kpi.get("id") in LEGACY_KPI_IDS:
+            kpi["id"] = LEGACY_KPI_IDS[kpi["id"]]
+    for fact in facts:
+        if isinstance(fact, dict) and fact.get("KPI_ID") in LEGACY_KPI_IDS:
+            fact["KPI_ID"] = LEGACY_KPI_IDS[fact["KPI_ID"]]
+    notice = status.get("notice")
+    if isinstance(notice, str):
+        status["notice"] = notice.replace("KPI 01", "KPI 17").replace("KPI 02", "KPI 18")
+    return status, facts
+
+
+def migrate_legacy_static_ids(docs_dir: Path) -> None:
+    archive_dir = docs_dir / "archive"
+    if archive_dir.exists():
+        for archive_path in archive_dir.glob("*.json.gz"):
+            with gzip.open(archive_path, "rt", encoding="utf-8") as archived_file:
+                archived = json.load(archived_file)
+            if not isinstance(archived, dict):
+                raise ValueError(f"Invalid daily archive: {archive_path}")
+            status = archived.get("status")
+            facts = archived.get("facts")
+            if isinstance(status, dict) and isinstance(facts, list):
+                old_ids = any(
+                    isinstance(kpi, dict) and kpi.get("id") in LEGACY_KPI_IDS
+                    for kpi in status.get("kpis", [])
+                ) or any(
+                    isinstance(fact, dict) and fact.get("KPI_ID") in LEGACY_KPI_IDS
+                    for fact in facts
+                )
+                if old_ids:
+                    archived["status"], archived["facts"] = renumber_kpi_payload(status, facts)
+                    temporary = archive_path.with_suffix(archive_path.suffix + ".tmp")
+                    temporary.write_bytes(
+                        gzip.compress(
+                            json.dumps(
+                                archived, ensure_ascii=False, indent=2, allow_nan=False
+                            ).encode("utf-8"),
+                            compresslevel=9,
+                            mtime=0,
+                        )
+                    )
+                    temporary.replace(archive_path)
+
+    history_dir = docs_dir / "refresh-history"
+    if history_dir.exists():
+        for history_path in history_dir.glob("*.json"):
+            if history_path.name == "index.json":
+                continue
+            history = json.loads(history_path.read_text(encoding="utf-8"))
+            log = history.get("log") if isinstance(history, dict) else None
+            entries = log.get("entries") if isinstance(log, dict) else None
+            if not isinstance(entries, list):
+                continue
+            changed = False
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("kpiId") in LEGACY_KPI_IDS:
+                    entry["kpiId"] = LEGACY_KPI_IDS[entry["kpiId"]]
+                    changed = True
+            if changed:
+                write_json(history_path, history)
 
 
 def build_refresh_log(snapshot: dict[str, Any], generated_at: str) -> dict[str, Any]:
@@ -188,7 +256,7 @@ def load_pre_refresh_snapshot(
         facts = facts_payload.get("data") if isinstance(facts_payload, dict) else None
         if not isinstance(status, dict) or not isinstance(facts, list):
             raise ValueError("Published pre-refresh KPI status or facts have an invalid format.")
-        return status, facts
+        return renumber_kpi_payload(status, facts)
     except (OSError, ValueError) as error:
         warnings.warn(
             f"Could not load the current published dataset for pre-refresh archiving: {error}",
@@ -203,9 +271,9 @@ def load_pre_refresh_snapshot(
         facts = facts_payload.get("data") if isinstance(facts_payload, dict) else None
         if not isinstance(status, dict) or not isinstance(facts, list):
             raise ValueError(f"Invalid previously published KPI data in {data_dir}.")
-        return status, facts
+        return renumber_kpi_payload(status, facts)
 
-    return fallback_status, fallback_facts
+    return renumber_kpi_payload(fallback_status, fallback_facts)
 
 
 def last_successful_archive_facts(archive_dir: Path, kpi_ids: set[str]) -> list[dict[str, Any]]:
@@ -223,9 +291,13 @@ def last_successful_archive_facts(archive_dir: Path, kpi_ids: set[str]) -> list[
         archive_path = archive_dir / entry["url"]
         with gzip.open(archive_path, "rt", encoding="utf-8") as archived_file:
             archived = json.load(archived_file)
+        archived_status, archived_facts = renumber_kpi_payload(
+            archived.get("status", {}),
+            archived.get("facts", []),
+        )
         archived_status = {
             kpi.get("id"): kpi
-            for kpi in archived.get("status", {}).get("kpis", [])
+            for kpi in archived_status.get("kpis", [])
             if isinstance(kpi, dict)
         }
         successful_ids = {
@@ -238,7 +310,7 @@ def last_successful_archive_facts(archive_dir: Path, kpi_ids: set[str]) -> list[
             continue
 
         facts = [
-            fact for fact in archived.get("facts", [])
+            fact for fact in archived_facts
             if fact.get("KPI_ID") in successful_ids
         ]
         found_ids = {fact["KPI_ID"] for fact in facts}
@@ -251,6 +323,7 @@ def last_successful_archive_facts(archive_dir: Path, kpi_ids: set[str]) -> list[
 
 def main() -> None:
     DATA.mkdir(parents=True, exist_ok=True)
+    migrate_legacy_static_ids(DOCS)
     service = MartService(WORKBOOK_PATH, REFRESH_MINUTES)
     generated_at = datetime.now(RIYADH_TZ).isoformat(timespec="seconds")
     archive_date = datetime.fromisoformat(generated_at).date().isoformat()
@@ -266,14 +339,14 @@ def main() -> None:
         generated_at,
     )
 
-    previous_kpi02_status = next(
-        (kpi for kpi in pre_refresh_status.get("kpis", []) if kpi.get("id") == "KPI_02"),
+    previous_kpi18_status = next(
+        (kpi for kpi in pre_refresh_status.get("kpis", []) if kpi.get("id") == "KPI_18"),
         {},
     )
     result = service.refresh(
         live=True,
-        kpi02_history_complete=bool(
-            previous_kpi02_status.get("historicalHistoryComplete", False)
+        kpi18_history_complete=bool(
+            previous_kpi18_status.get("historicalHistoryComplete", False)
         ),
     )
     if not result["ok"]:

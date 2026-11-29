@@ -42,9 +42,9 @@ view.
 
 ## Included extractors and status meaning
 
-Automated sources currently cover KPI 01 (DataSaudi's public monthly PMI data
+Automated sources currently cover KPI 17 (DataSaudi's public monthly PMI data
 endpoint, attributed by DataSaudi to Riyad Bank and linked to the S&P Global
-PMI release archive), KPI 02 (SAMA weekly POS report PDFs; transaction count
+PMI release archive), KPI 18 (SAMA weekly POS report PDFs; transaction count
 and transaction value are stored as separate fact rows), KPI 03 (Yamama
 Cement's monthly company sales table, summed across companies; Argaam's Saudi
 market report is used as a cross-check), KPI 04 (DataSaudi's monthly Grand
@@ -116,7 +116,7 @@ refresh. The exporter produces:
 - `docs/data/refresh-logs.json` (latest result per KPI; see `docs/logs.html`)
 - `docs/refresh-history/index.json` and one JSON log snapshot per workflow run
 - `docs/data/facts.json`
-- `docs/data/kpi/KPI_01.json` through `KPI_16.json`, plus `KPI_16_1.json`
+- `docs/data/kpi/KPI_03.json` through `KPI_18.json`, plus `KPI_16_1.json`
   and `KPI_21.json`,
   and `docs/data/kpi/index.json`
 - `docs/data/Saudi_KPI_Extract.xlsx`

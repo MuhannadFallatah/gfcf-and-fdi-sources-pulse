@@ -17,6 +17,7 @@ from publish_static import (
     build_refresh_log,
     last_successful_archive_facts,
     load_pre_refresh_snapshot,
+    migrate_legacy_static_ids,
 )
 from kpi_dashboard import (
     DashboardHandler,
@@ -525,7 +526,7 @@ class RefreshLogTests(unittest.TestCase):
                 "lastError": None,
                 "kpis": [
                     {
-                        "id": "KPI_01",
+                        "id": "KPI_17",
                         "name": "PMI",
                         "refreshStatus": "green",
                         "refreshLabel": "Live extraction succeeded",
@@ -535,7 +536,7 @@ class RefreshLogTests(unittest.TestCase):
                         "lastChecked": "2026-11-04T08:00:00+03:00",
                     },
                     {
-                        "id": "KPI_02",
+                        "id": "KPI_18",
                         "name": "POS",
                         "refreshStatus": "red",
                         "refreshLabel": "Live extraction failed",
@@ -570,12 +571,12 @@ class RefreshLogTests(unittest.TestCase):
             older_log = {
                 "generatedAt": "2026-11-11T08:00:00+03:00",
                 "summary": {"kpiCount": 16, "successCount": 14, "failedCount": 2},
-                "entries": [{"kpiId": "KPI_01", "status": "green"}],
+                "entries": [{"kpiId": "KPI_17", "status": "green"}],
             }
             newer_log = {
                 "generatedAt": "2026-11-11T09:00:00+03:00",
                 "summary": {"kpiCount": 16, "successCount": 15, "failedCount": 1},
-                "entries": [{"kpiId": "KPI_01", "status": "green"}],
+                "entries": [{"kpiId": "KPI_17", "status": "green"}],
             }
             older = archive_refresh_run(history, older_log, "101", "51", "1", "schedule")
             newer = archive_refresh_run(history, newer_log, "102", "52", "1", "push")
@@ -607,8 +608,8 @@ class DailyArchiveTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             archive_dir = Path(directory)
-            status = {"kpis": [{"id": "KPI_01"}]}
-            facts = [{"KPI_ID": "KPI_01", "Value": 10}]
+            status = {"kpis": [{"id": "KPI_17"}]}
+            facts = [{"KPI_ID": "KPI_17", "Value": 10}]
             first = archive_daily_snapshot(
                 archive_dir, status, facts, "2026-11-11T10:07:00+03:00"
             )
@@ -616,7 +617,7 @@ class DailyArchiveTests(unittest.TestCase):
             with gzip.open(path, "rt", encoding="utf-8") as file:
                 archived = json.load(file)
             second = archive_daily_snapshot(
-                archive_dir, status, [{"KPI_ID": "KPI_01", "Value": 99}],
+                archive_dir, status, [{"KPI_ID": "KPI_17", "Value": 99}],
                 "2026-11-11T15:00:00+03:00",
             )
 
@@ -657,14 +658,54 @@ class DailyArchiveTests(unittest.TestCase):
             )
             archive_daily_snapshot(
                 archive_dir,
-                {"kpis": [{"id": "KPI_02", "refreshStatus": "red", "observationCount": 0}]},
+                {"kpis": [{"id": "KPI_18", "refreshStatus": "red", "observationCount": 0}]},
                 [],
                 "2026-11-15T10:07:00+03:00",
             )
 
-            facts = last_successful_archive_facts(archive_dir, {"KPI_02"})
+            facts = last_successful_archive_facts(archive_dir, {"KPI_18"})
 
-            self.assertEqual(facts, [last_good_fact])
+            self.assertEqual(facts, [{**last_good_fact, "KPI_ID": "KPI_18"}])
+
+    def test_migrates_legacy_ids_in_daily_archives_and_refresh_history(self) -> None:
+        import gzip
+
+        with tempfile.TemporaryDirectory() as directory:
+            docs_dir = Path(directory)
+            archive_dir = docs_dir / "archive"
+            history_dir = docs_dir / "refresh-history"
+            archive_daily_snapshot(
+                archive_dir,
+                {"kpis": [{"id": "KPI_01"}, {"id": "KPI_02"}]},
+                [{"KPI_ID": "KPI_01"}, {"KPI_ID": "KPI_02"}],
+                "2026-11-11T10:07:00+03:00",
+            )
+            history_dir.mkdir()
+            history_path = history_dir / "old-run.json"
+            history_path.write_text(
+                json.dumps({
+                    "run": {},
+                    "log": {
+                        "entries": [
+                            {"kpiId": "KPI_01"},
+                            {"kpiId": "KPI_02"},
+                        ],
+                    },
+                }),
+                encoding="utf-8",
+            )
+
+            migrate_legacy_static_ids(docs_dir)
+
+            with gzip.open(archive_dir / "2026-11-11.json.gz", "rt", encoding="utf-8") as file:
+                archived = json.load(file)
+            history = json.loads(history_path.read_text(encoding="utf-8"))
+            self.assertEqual([kpi["id"] for kpi in archived["status"]["kpis"]], ["KPI_17", "KPI_18"])
+            self.assertEqual([fact["KPI_ID"] for fact in archived["facts"]], ["KPI_17", "KPI_18"])
+            self.assertEqual(
+                [entry["kpiId"] for entry in history["log"]["entries"]],
+                ["KPI_17", "KPI_18"],
+            )
 
     def test_treats_paused_archive_as_retained_facts(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -684,8 +725,17 @@ class DailyArchiveTests(unittest.TestCase):
     def test_uses_current_published_dataset_for_pre_refresh_archive(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             data_dir = Path(directory) / "data"
-            published_status = {"generatedAt": "2026-11-11T10:07:00+03:00", "kpis": []}
-            published_facts = [{"KPI_ID": "KPI_01", "Value": 10}]
+            published_status = {
+                "generatedAt": "2026-11-11T10:07:00+03:00",
+                "kpis": [
+                    {"id": "KPI_01", "name": "PMI"},
+                    {"id": "KPI_02", "name": "POS", "historicalHistoryComplete": True},
+                ],
+            }
+            published_facts = [
+                {"KPI_ID": "KPI_01", "Value": 10},
+                {"KPI_ID": "KPI_02", "Value": 20},
+            ]
             responses = {
                 "https://muhannadfallatah.github.io/saudi-kpi-dashboard/data/status.json":
                     json.dumps(published_status).encode("utf-8"),
@@ -695,20 +745,24 @@ class DailyArchiveTests(unittest.TestCase):
             status, facts = load_pre_refresh_snapshot(
                 data_dir,
                 {"generatedAt": "fallback"},
-                [{"KPI_ID": "KPI_01", "Value": 20}],
+                [{"KPI_ID": "KPI_17", "Value": 20}],
                 fetch=lambda url: responses[url],
             )
 
-            self.assertEqual(status, published_status)
-            self.assertEqual(facts, published_facts)
+            self.assertEqual([kpi["id"] for kpi in status["kpis"]], ["KPI_17", "KPI_18"])
+            self.assertTrue(status["kpis"][1]["historicalHistoryComplete"])
+            self.assertEqual([fact["KPI_ID"] for fact in facts], ["KPI_17", "KPI_18"])
 
     def test_falls_back_to_local_data_when_site_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             data_dir = root / "data"
             data_dir.mkdir()
-            status = {"generatedAt": "2026-11-10T10:07:00+03:00", "kpis": []}
-            facts = [{"KPI_ID": "KPI_01", "Value": 10}]
+            status = {
+                "generatedAt": "2026-11-10T10:07:00+03:00",
+                "kpis": [{"id": "KPI_01"}, {"id": "KPI_02"}],
+            }
+            facts = [{"KPI_ID": "KPI_01", "Value": 10}, {"KPI_ID": "KPI_02", "Value": 20}]
             (data_dir / "status.json").write_text(json.dumps(status), encoding="utf-8")
             (data_dir / "facts.json").write_text(
                 json.dumps({"count": len(facts), "data": facts}),
@@ -726,8 +780,14 @@ class DailyArchiveTests(unittest.TestCase):
                     fetch=unavailable,
                 )
 
-            self.assertEqual(archived_status, status)
-            self.assertEqual(archived_facts, facts)
+            self.assertEqual(
+                [kpi["id"] for kpi in archived_status["kpis"]],
+                ["KPI_17", "KPI_18"],
+            )
+            self.assertEqual(
+                [fact["KPI_ID"] for fact in archived_facts],
+                ["KPI_17", "KPI_18"],
+            )
 
 
 class DataSaudiCapexTests(unittest.TestCase):
@@ -920,6 +980,7 @@ class DataSaudiPmiTests(unittest.TestCase):
         }
         rows = extract_datasaudi_pmi(json.dumps(payload).encode("utf-8"))
         self.assertEqual([row["PeriodStart"] for row in rows], ["2026-08-01", "2026-09-01"])
+        self.assertEqual({row["KPI_ID"] for row in rows}, {"KPI_17"})
         self.assertEqual(rows[-1]["Value"], 55.26107857)
         self.assertEqual(rows[-1]["Unit"], "index points")
         self.assertEqual(rows[-1]["SourceURL"], "https://datasaudi.sa/en/#purchasing-manager-index")
@@ -1081,6 +1142,7 @@ class SamaPosTests(unittest.TestCase):
         """
         rows = extract_sama_pos_text(text, "https://www.sama.gov.sa/report.pdf")
         self.assertEqual(len(rows), 8)
+        self.assertEqual({row["KPI_ID"] for row in rows}, {"KPI_18"})
         latest = [row for row in rows if row["PeriodStart"] == "2026-10-18"]
         self.assertEqual({row["SourceTable"] for row in latest}, {
             "SAMA POS total transaction count",
@@ -1373,7 +1435,7 @@ class MartServiceTests(unittest.TestCase):
         ])
 
     def test_failed_kpi_uses_last_published_facts_without_changing_red_status(self) -> None:
-        kpi_id = "KPI_02"
+        kpi_id = "KPI_18"
         catalog_item = self.service._data["catalog"][0].copy()
         catalog_item.update({"KPI_ID": kpi_id, "KPI_Name_Original": "POS"})
         self.service._data["catalog"].append(catalog_item)
@@ -1442,17 +1504,17 @@ class MartServiceTests(unittest.TestCase):
         self.assertEqual(kpi["observationCount"], 1)
         self.assertEqual(kpi["latestValues"][0]["value"], 42.0)
 
-    def test_successful_kpi02_refresh_preserves_old_weeks_and_updates_overlap(self) -> None:
+    def test_successful_kpi18_refresh_preserves_old_weeks_and_updates_overlap(self) -> None:
         catalog_item = self.service._data["catalog"][0].copy()
-        catalog_item.update({"KPI_ID": "KPI_02", "KPI_Name_Original": "POS"})
+        catalog_item.update({"KPI_ID": "KPI_18", "KPI_Name_Original": "POS"})
         self.service._data["catalog"].append(catalog_item)
-        self.service._refresh_states["KPI_02"] = {
+        self.service._refresh_states["KPI_18"] = {
             "status": "green",
             "label": "Live extraction succeeded",
         }
         old_fact = self.service._data["facts"][0].copy()
         old_fact.update({
-            "KPI_ID": "KPI_02",
+            "KPI_ID": "KPI_18",
             "PeriodStart": "2020-08-02",
             "PeriodEnd": "2020-08-08",
             "Value": 10.0,
@@ -1470,7 +1532,7 @@ class MartServiceTests(unittest.TestCase):
 
         self.service.retain_last_known_facts([old_fact, previous_overlap])
 
-        pos_facts = self.service.facts_for("KPI_02")
+        pos_facts = self.service.facts_for("KPI_18")
         self.assertEqual(len(pos_facts), 2)
         latest = next(fact for fact in pos_facts if fact["PeriodEnd"] == "2026-11-07")
         self.assertEqual(latest["Value"], 99.0)
@@ -1498,6 +1560,30 @@ class MartServiceTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["factCount"], 1)
         self.assertIsNotNone(self.service.snapshot()["lastRefresh"])
+
+    def test_source_mart_uses_renumbered_kpi_ids_and_fact_sheets(self) -> None:
+        data = workbook_data(WORKBOOK_PATH)
+        catalog = {item["KPI_ID"]: item for item in data["catalog"]}
+        self.assertEqual(catalog["KPI_17"]["FactSheet"], "17_KPI")
+        self.assertEqual(catalog["KPI_18"]["FactSheet"], "18_KPI")
+        self.assertNotIn("KPI_01", catalog)
+        self.assertNotIn("KPI_02", catalog)
+
+        source_workbook = load_workbook(WORKBOOK_PATH, read_only=True, data_only=True)
+        self.assertIn("17_KPI", source_workbook.sheetnames)
+        self.assertIn("18_KPI", source_workbook.sheetnames)
+        self.assertNotIn("01_KPI", source_workbook.sheetnames)
+        self.assertNotIn("02_KPI", source_workbook.sheetnames)
+        source_workbook.close()
+
+        exported = load_workbook(
+            BytesIO(MartService(WORKBOOK_PATH, refresh_minutes=60).export_bytes()),
+            read_only=True,
+            data_only=True,
+        )
+        self.assertIn("KPI_17_PMI", exported.sheetnames)
+        self.assertIn("KPI_18_POS_Transactions", exported.sheetnames)
+        exported.close()
 
     def test_excel_export_has_one_named_table_per_kpi(self) -> None:
         workbook = load_workbook(BytesIO(self.service.export_bytes()), data_only=True)

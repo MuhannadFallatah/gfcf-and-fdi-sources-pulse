@@ -208,8 +208,6 @@ FACT_HEADERS = (
 FACT_EXPORT_HEADERS = (*FACT_HEADERS[:2], "KPI_Name", *FACT_HEADERS[2:])
 BEC_CODES = {"112", "212", "312", "412", "512", "612", "712", "812"}
 KPI_NAMES_EN = {
-    "KPI_01": "Purchasing Managers' Index (PMI)",
-    "KPI_02": "Point-of-sale transactions (POS)",
     "KPI_03": "Cement sales",
     "KPI_04": "Private-sector bank credit (12a)",
     "KPI_05": "Total goods imports",
@@ -225,11 +223,11 @@ KPI_NAMES_EN = {
     "KPI_15": "Tadawul All Share Index (TASI)",
     "KPI_16": "Government capital expenditure",
     "KPI_16_1": "Government capital expenditure (MOF quarterly, KPI 16.1)",
+    "KPI_17": "Purchasing Managers' Index (PMI)",
+    "KPI_18": "Point-of-sale transactions (POS)",
     "KPI_21": "Business Confidence Index",
 }
 KPI_SHEET_SLUGS = {
-    "KPI_01": "PMI",
-    "KPI_02": "POS_Transactions",
     "KPI_03": "Cement_Sales",
     "KPI_04": "Private_Bank_Credit",
     "KPI_05": "Total_Goods_Imports",
@@ -245,6 +243,8 @@ KPI_SHEET_SLUGS = {
     "KPI_15": "TASI",
     "KPI_16": "Govt_Capex",
     "KPI_16_1": "MOF_Capex",
+    "KPI_17": "PMI",
+    "KPI_18": "POS_Transactions",
     "KPI_21": "Business_Confidence",
 }
 MONTHS = {
@@ -813,7 +813,7 @@ def extract_datasaudi_pmi(content: bytes) -> list[dict[str, Any]]:
         year, month = (int(part) for part in period.split("-"))
         rows.append(
             make_fact(
-                "KPI_01",
+                "KPI_17",
                 year,
                 month,
                 value,
@@ -1475,7 +1475,7 @@ def extract_sama_pos_text(text: str, source_url: str) -> list[dict[str, Any]]:
             ("transaction value", value, "SAR thousand"),
         ):
             fact = make_fact(
-                "KPI_02",
+                "KPI_18",
                 period_start.year,
                 period_start.month,
                 amount,
@@ -1869,19 +1869,19 @@ class MartService:
         self._last_error: str | None = None
         self._next_refresh: str | None = None
         self._refresh_states: dict[str, dict[str, Any]] = {}
-        self._kpi02_history_complete = False
+        self._kpi18_history_complete = False
         self.refresh()
 
     def refresh(
         self,
         live: bool = False,
-        kpi02_history_complete: bool | None = None,
+        kpi18_history_complete: bool | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             if self._refreshing:
                 return {"ok": False, "message": "A refresh is already running."}
-            if kpi02_history_complete is not None:
-                self._kpi02_history_complete = kpi02_history_complete
+            if kpi18_history_complete is not None:
+                self._kpi18_history_complete = kpi18_history_complete
             self._refreshing = True
         started = time.monotonic()
         try:
@@ -1925,7 +1925,7 @@ class MartService:
             if live:
                 self._extract_live_sources(
                     timestamp,
-                    full_kpi02_history=not self._kpi02_history_complete,
+                    full_kpi18_history=not self._kpi18_history_complete,
                 )
             return {
                 "ok": True,
@@ -1948,7 +1948,7 @@ class MartService:
             with self._lock:
                 self._refreshing = False
 
-    def _extract_live_sources(self, timestamp: str, full_kpi02_history: bool = False) -> None:
+    def _extract_live_sources(self, timestamp: str, full_kpi18_history: bool = False) -> None:
         with self._lock:
             sources = dict(self._data["sources"])
             existing_facts = list(self._data["facts"])
@@ -1965,13 +1965,13 @@ class MartService:
             return downloaded[url]
 
         try:
-            extracted["KPI_01"] = extract_datasaudi_pmi(fetch(DATASAUDI_PMI_URL))
-            notes["KPI_01"] = (
+            extracted["KPI_17"] = extract_datasaudi_pmi(fetch(DATASAUDI_PMI_URL))
+            notes["KPI_17"] = (
                 "Extracted from DataSaudi's public PMI monthly data endpoint; the series is attributed "
                 "to Riyad Bank and links the S&P Global PMI release archive."
             )
         except (OSError, ValueError, KeyError, IndexError) as error:
-            errors["KPI_01"] = str(error)
+            errors["KPI_17"] = str(error)
 
         try:
             extracted["KPI_04"] = extract_datasaudi_private_lending(
@@ -2055,7 +2055,7 @@ class MartService:
             errors["KPI_15"] = str(error)
 
         try:
-            report_urls = sama_pos_report_urls(fetch, full_history=full_kpi02_history)
+            report_urls = sama_pos_report_urls(fetch, full_history=full_kpi18_history)
             pos_facts: dict[tuple[str, str], dict[str, Any]] = {}
             report_errors: list[tuple[str, str]] = []
 
@@ -2092,22 +2092,22 @@ class MartService:
                     f"Could not extract {len(report_errors)} of {len(report_urls)} SAMA POS reports. "
                     f"Examples: {failures}"
                 )
-            extracted["KPI_02"] = sorted(
+            extracted["KPI_18"] = sorted(
                 pos_facts.values(),
                 key=lambda fact: (fact["PeriodStart"], fact["SourceTable"]),
             )
-            notes["KPI_02"] = (
+            notes["KPI_18"] = (
                 "Loaded all available historical weekly POS reports from SAMA's paginated archive; "
                 "weekly transaction counts and values are retained as separate observations. "
                 "Subsequent refreshes update recent reports and preserve the accumulated history. "
                 "Source page: https://www.sama.gov.sa/en-US/Statistics/Indices/Pages/POS.aspx"
-                if full_kpi02_history else
+                if full_kpi18_history else
                 "Updated the latest SAMA weekly POS reports while preserving the full previously loaded history; "
                 "weekly transaction counts and values are separate observations. "
                 "Source page: https://www.sama.gov.sa/en-US/Statistics/Indices/Pages/POS.aspx"
             )
         except (OSError, ValueError, KeyError, IndexError) as error:
-            errors["KPI_02"] = str(error)
+            errors["KPI_18"] = str(error)
 
         cement_url = yamama_cement_report_url()
         try:
@@ -2176,24 +2176,24 @@ class MartService:
             errors["KPI_06"] = str(error)
 
         replace_ids = {
-            "KPI_01", "KPI_02", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
+            "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
             "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21"
         }
         successful = {
             kpi_id: rows for kpi_id, rows in extracted.items()
             if kpi_id in replace_ids and rows and kpi_id not in errors
         }
-        if "KPI_02" in successful:
+        if "KPI_18" in successful:
             pos_facts_by_period = {
                 (fact.get("PeriodStart"), fact.get("SourceTable")): fact
                 for fact in existing_facts
-                if fact.get("KPI_ID") == "KPI_02"
+                if fact.get("KPI_ID") == "KPI_18"
             }
             pos_facts_by_period.update({
                 (fact.get("PeriodStart"), fact.get("SourceTable")): fact
-                for fact in successful["KPI_02"]
+                for fact in successful["KPI_18"]
             })
-            successful["KPI_02"] = sorted(
+            successful["KPI_18"] = sorted(
                 pos_facts_by_period.values(),
                 key=lambda fact: (fact["PeriodStart"], fact["SourceTable"]),
             )
@@ -2284,15 +2284,15 @@ class MartService:
                         "checkedAt": timestamp,
                     }
                 elif kpi_id in successful:
-                    if kpi_id == "KPI_02" and full_kpi02_history:
-                        self._kpi02_history_complete = True
+                    if kpi_id == "KPI_18" and full_kpi18_history:
+                        self._kpi18_history_complete = True
                     self._refresh_states[kpi_id] = {
                         "status": "green",
                         "label": "Live extraction succeeded",
                         "note": notes.get(kpi_id, "Extracted from the configured official source workbook."),
                         "checkedAt": timestamp,
                         "historicalHistoryComplete": (
-                            self._kpi02_history_complete if kpi_id == "KPI_02" else None
+                            self._kpi18_history_complete if kpi_id == "KPI_18" else None
                         ),
                     }
                 elif kpi_id == "KPI_15" and any(
@@ -2377,13 +2377,13 @@ class MartService:
                     "refreshNote": state.get("note") or item.get("ExtractionNote") or source.get("ExtractionNote"),
                     "lastChecked": state.get("checkedAt"),
                     "historicalHistoryComplete": (
-                        self._kpi02_history_complete if kpi_id == "KPI_02" else None
+                        self._kpi18_history_complete if kpi_id == "KPI_18" else None
                     ),
                     "observedFrom": source.get("ObservedFrom"),
                     "observedTo": source.get("ObservedTo"),
                     "sourceAccessStatus": source.get("ExtractionStatus"),
                     "liveExtractionConfigured": kpi_id in {
-                        "KPI_01", "KPI_02", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
+                        "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
                         "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21"
                     },
                 }
@@ -2398,8 +2398,8 @@ class MartService:
             "lastError": last_error,
             "liveExtractionConfigured": True,
             "notice": (
-                "Scheduled refresh extracts DataSaudi's PMI series for KPI 01 and private-sector bank claims "
-                "for KPI 04, SAMA weekly POS reports for KPI 02, and Yamama Cement monthly sales for KPI 03; "
+                "Scheduled refresh extracts DataSaudi's PMI series for KPI 17 and private-sector bank claims "
+                "for KPI 04, SAMA weekly POS reports for KPI 18, and Yamama Cement monthly sales for KPI 03; "
                 "it downloads official Excel reports "
                 "from GASTAT for KPIs 05, 07, and 12 (fixed database-report routes), reads the newest monthly "
                 "ITR workbook for KPIs 08 and 11, the newest monthly STS workbook for KPI 13, and the newest "
@@ -2441,7 +2441,7 @@ class MartService:
             fallback_kpi_ids = {
                 kpi_id
                 for kpi_id in catalog_kpi_ids
-                if kpi_id == "KPI_02"
+                if kpi_id == "KPI_18"
                 or (
                     self._refresh_states.get(kpi_id, {}).get("status") in {"red", "paused"}
                     and self._refresh_states.get(kpi_id, {}).get("label") != "Excluded by request"
@@ -2459,7 +2459,7 @@ class MartService:
 
             for kpi_id, previous in previous_by_kpi.items():
                 current = [fact for fact in self._data["facts"] if fact["KPI_ID"] == kpi_id]
-                if kpi_id == "KPI_02":
+                if kpi_id == "KPI_18":
                     merged = {
                         (fact.get("PeriodStart"), fact.get("SourceTable")): fact
                         for fact in previous
