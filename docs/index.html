@@ -24,7 +24,7 @@ a{color:#00714d}.foot{font-size:12px;margin:14px 2px;line-height:1.5}#message{ma
 </head>
 <body>
 <header class="top"><h1>Saudi KPI Data Monitor</h1>
-<p>All 16 KPIs · daily refresh · Excel download · JSON data</p></header>
+<p>17 KPI groups · 18 series · daily refresh · Excel download · JSON data</p></header>
 <main class="wrap">
 <div id="notice" class="notice">Loading KPI data…</div>
 <div class="toolbar">
@@ -34,53 +34,3 @@ a{color:#00714d}.foot{font-size:12px;margin:14px 2px;line-height:1.5}#message{ma
 <a class="btn secondary" href="data/facts.json">Facts JSON</a>
 <a class="btn secondary" href="logs.html">Refresh logs</a>
 <a class="btn secondary" href="archive.html">Daily archive</a>
-<span id="message"></span>
-</div>
-<section class="stats">
-<div class="stat"><small>KPIs tracked</small><strong id="kpiCount">—</strong></div>
-<div class="stat"><small>KPIs with observations</small><strong id="readyCount">—</strong></div>
-<div class="stat"><small>Fact observations</small><strong id="factCount">—</strong></div>
-<div class="stat"><small>Last extraction (Riyadh time)</small><strong id="lastRefresh">—</strong></div>
-</section>
-<div class="tablebox"><table><thead><tr>
-<th>Refresh status</th><th>KPI</th><th>Source</th><th>Frequency</th><th>Records</th><th>Latest data</th><th>Latest value (unit)</th><th>Last extracted (Riyadh)</th><th>Refresh details</th>
-</tr></thead><tbody id="rows"></tbody></table></div>
-<p class="foot">Green indicates a successful extraction from a configured source workbook. Red indicates a failed or unavailable connector, no loaded observations, or intentional exclusion. Paused indicates an intentional pause; KPI 14's previously collected daily observations are retained. If a red row shows a value, it is the last available published observation, not a confirmation of a successful current extraction. The report URLs for GASTAT are fixed; MOF report links are discovered automatically; verify the latest observation date. This GitHub Pages site is static: JSON is served as files, not through a live Python API. Source extraction runs automatically in GitHub Actions every hour; this page reloads the latest published data every 5 minutes and when you click "Reload latest data". The repository and the site are public.</p>
-</main>
-<script>
-function ksa(v){
- if(!v)return '—';
- const d=new Date(v);
- return isNaN(d)?String(v):d.toLocaleString('en-GB',{timeZone:'Asia/Riyadh',year:'numeric',month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:true}).replace(/\b(am|pm)\b/i,m=>m.toUpperCase());
-}
-function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function latestValue(k){  const values=Array.isArray(k.latestValues)?k.latestValues:[];  if(!values.length)return '—';  return values.map(v=>`<div>${Number(v.value).toLocaleString('en-US',{maximumFractionDigits:6})} ${esc(v.unit||'')}</div>${values.length>1&&v.sourceTable?`<span class="measure-source">${esc(v.sourceTable)}</span>`:''}`).join(''); } async function load(){
- const r=await fetch('data/status.json?t='+Date.now(),{cache:'no-store'});
- if(!r.ok)throw new Error('Status data not available (HTTP '+r.status+')');
- const d=await r.json();
- const last=d.lastRefresh||d.generatedAt;
- document.getElementById('notice').textContent=d.notice+' Last extraction: '+ksa(last)+'.';
- document.getElementById('lastRefresh').textContent=ksa(last);
- document.getElementById('kpiCount').textContent=d.kpis.length;
- document.getElementById('readyCount').textContent=d.kpis.filter(k=>k.observationCount>0).length;
- document.getElementById('factCount').textContent=Number(d.factCount).toLocaleString();
- document.getElementById('rows').innerHTML=d.kpis.map(k=>`<tr>
- <td><span class="status ${esc(k.refreshStatus)}"><i class="dot"></i>${esc(k.refreshLabel)}</span></td>
- <td><strong>${esc(k.id)}</strong><br>${esc(k.name)}<br><span class="muted" lang="ar">${esc(k.nameArabic)}</span></td>
- <td>${k.sourceUrl?`<a href="${esc(k.sourceUrl)}" target="_blank" rel="noreferrer">${esc(k.source||'Source')}</a>`:esc(k.source||'Not specified')}</td>
- <td>${esc(k.frequency)}</td><td>${Number(k.observationCount).toLocaleString()}</td>
- <td>${esc(k.latestObservation||'—')}</td><td>${latestValue(k)}</td><td>${k.refreshStatus==='green'?esc(ksa(k.lastChecked||last)):''}</td><td>${esc(k.refreshNote||k.extractionStatus||'No extraction details')}</td></tr>`).join('');
-}
-load().catch(e=>document.getElementById('notice').textContent=e.message);
-
-document.getElementById('refreshBtn').onclick=async function(){
- const btn=this,msg=document.getElementById('message');
- btn.disabled=true;msg.textContent='Loading…';
- try{await load();msg.textContent='Data reloaded at '+new Date().toLocaleTimeString()+'.'}
- catch(e){msg.textContent=e.message}
- finally{btn.disabled=false}
-};
-setInterval(()=>load().catch(()=>{}),5*60*1000);
-</script>
-</body>
-</html>
