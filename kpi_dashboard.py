@@ -437,7 +437,7 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             )
         elif kpi_id == "KPI_15":
             url = SAUDI_EXCHANGE_TASI_API_URL
-            source_page_url = SAUDI_EXCHANGE_TASI_URL
+            source_page_url = SAUDI_EXCHANGE_TASI_API_URL
             route = "Saudi Exchange RefreshTradeDetailsServlet API for post-close daily TASI values; Historical Reports page is the fallback"
             note = TASI_API_REFRESH_NOTE
         elif kpi_id == "KPI_14":
@@ -1005,23 +1005,6 @@ def merge_cds_history(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [history[key] for key in sorted(history)]
 
 
-def numeric_value(record: dict[str, Any], field: str, *, integer: bool = False) -> float | int | None:
-    raw_value = record.get(field)
-    if raw_value is None or str(raw_value).strip() in {"", "-"}:
-        return None
-    try:
-        value = float(str(raw_value).replace(",", "").strip())
-    except ValueError as error:
-        raise ValueError(f"Saudi Exchange TASI row has an invalid {field}: {raw_value!r}.") from error
-    if not math.isfinite(value) or value < 0:
-        raise ValueError(f"Saudi Exchange TASI row has an invalid {field}: {raw_value!r}.")
-    if integer:
-        if not value.is_integer():
-            raise ValueError(f"Saudi Exchange TASI row has a non-integer {field}: {raw_value!r}.")
-        return int(value)
-    return value
-
-
 def extract_saudi_exchange_tasi(content: bytes) -> list[dict[str, Any]]:
     html = content.decode("utf-8", errors="replace")
     selected_entity = re.search(
@@ -1046,6 +1029,22 @@ def extract_saudi_exchange_tasi(content: bytes) -> list[dict[str, Any]]:
         raise ValueError("Saudi Exchange TASI performance rows are not valid JSON.") from error
     if not isinstance(observations, list) or not observations:
         raise ValueError("Saudi Exchange TASI performance rows contain no observations.")
+
+    def numeric_value(record: dict[str, Any], field: str, *, integer: bool = False) -> float | int | None:
+        raw_value = record.get(field)
+        if raw_value is None or str(raw_value).strip() in {"", "-"}:
+            return None
+        try:
+            value = float(str(raw_value).replace(",", "").strip())
+        except ValueError as error:
+            raise ValueError(f"Saudi Exchange TASI row has an invalid {field}: {raw_value!r}.") from error
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f"Saudi Exchange TASI row has an invalid {field}: {raw_value!r}.")
+        if integer:
+            if not value.is_integer():
+                raise ValueError(f"Saudi Exchange TASI row has a non-integer {field}: {raw_value!r}.")
+            return int(value)
+        return value
 
     rows: dict[str, dict[str, Any]] = {}
     for observation in observations:
