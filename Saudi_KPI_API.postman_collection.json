@@ -15,7 +15,7 @@
         "method": "GET",
         "header": [{ "key": "Accept", "value": "application/json" }],
         "url": { "raw": "{{baseUrl}}/data/kpi/{{kpiId}}.json", "host": ["{{baseUrl}}"], "path": ["data", "kpi", "{{kpiId}}.json"] },
-        "description": "Change the kpiId collection variable (KPI_01 ... KPI_16, or KPI_21)."
+        "description": "Change the kpiId collection variable (KPI_01 ... KPI_16, KPI_16_1, or KPI_21)."
       },
       "event": [{
         "listen": "test",
@@ -46,7 +46,7 @@
           "exec": [
             "const d = pm.response.json();",
             "pm.test('Status 200', () => pm.response.to.have.status(200));",
-            "pm.test('17 KPIs listed', () => pm.expect(d.length).to.eql(17));"
+            "pm.test('18 KPI series listed', () => pm.expect(d.length).to.eql(18));"
           ]
         }
       }]
@@ -65,7 +65,7 @@
           "exec": [
             "const d = pm.response.json();",
             "pm.test('Status 200', () => pm.response.to.have.status(200));",
-            "pm.test('17 KPIs returned', () => pm.expect(d.kpis.length).to.eql(17));",
+            "pm.test('18 KPI series returned', () => pm.expect(d.kpis.length).to.eql(18));",
             "pm.test('lastRefresh is Riyadh time (+03:00)', () => pm.expect(d.lastRefresh).to.match(/\\+03:00$/));",
             "pm.test('factCount matches', () => pm.expect(d.factCount).to.be.above(0));",
             "pm.test('Every KPI has a status', () => d.kpis.forEach(k => pm.expect(['green','red']).to.include(k.refreshStatus)));",
@@ -89,9 +89,10 @@
             "const d = pm.response.json();",
             "pm.test('Status 200', () => pm.response.to.have.status(200));",
             "pm.test('count equals data length', () => pm.expect(d.count).to.eql(d.data.length));",
-            "pm.test('Rows have KPI_ID, Year and Value', () => {",
+            "pm.test('Rows have KPI_ID, KPI_Name, Year and Value', () => {",
             "  const r = d.data[0];",
             "  pm.expect(r).to.have.property('KPI_ID');",
+            "  pm.expect(r).to.have.property('KPI_Name');",
             "  pm.expect(r).to.have.property('Year');",
             "  pm.expect(r).to.have.property('Value');",
             "});",
