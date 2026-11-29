@@ -1,4 +1,4 @@
-﻿import json
+import json
 import tempfile
 import threading
 import unittest
@@ -23,6 +23,7 @@ from kpi_dashboard import (
     MartService,
     DATASAUDI_CAPEX_PAGE,
     DATASAUDI_CAPEX_URL,
+    GASTAT_BCI_SOURCE_PAGE,
     MOF_BUDGET_PERFORMANCE_PAGE,
     MOF_CAPEX_REPORT_PAGES,
     PUBLISHED_KPI_URL,
@@ -33,6 +34,7 @@ from kpi_dashboard import (
     GASTAT_KPI13_SOURCE_PAGE,
     ITR_WORKBOOK_URL,
     apply_configured_source_metadata,
+    extract_business_confidence,
     extract_datasaudi_capex,
     extract_mof_quarterly_capex,
     mof_quarterly_capex_report_urls,
@@ -40,6 +42,7 @@ from kpi_dashboard import (
     extract_gfcf_imports,
     extract_imports_cpc,
     latest_itr_workbook_url,
+    latest_bci_workbook_url,
     latest_sts_workbook_url,
     extract_trade,
     extract_total_exports,
@@ -359,6 +362,94 @@ class GastatItrSourceTests(unittest.TestCase):
     def test_page_without_monthly_itr_workbook_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             latest_itr_workbook_url(b'<a href="/documents/20117/2435267/ITR_non_oil_Sep2026.xlsx/x">x</a>')
+
+
+class GastatBusinessConfidenceTests(unittest.TestCase):
+    def test_merged_workbook_keeps_bci_facts_and_kpi_16_1(self) -> None:
+        facts = workbook_data(WORKBOOK_PATH)["facts"]
+        bci_facts = [fact for fact in facts if fact["KPI_ID"] == "KPI_21"]
+
+        self.assertEqual(len(bci_facts), 364)
+        self.assertEqual(sum("Index Value" in fact["SourceTable"] for fact in bci_facts), 184)
+        self.assertEqual(
+            sum("Monthly Rate of Change" in fact["SourceTable"] for fact in bci_facts),
+            180,
+        )
+        self.assertTrue(any(fact["KPI_ID"] == "KPI_16_1" for fact in facts))
+        workbook = load_workbook(WORKBOOK_PATH, read_only=False, data_only=True)
+        try:
+            self.assertIn("21_KPI", workbook.sheetnames)
+            self.assertEqual(
+                workbook["21_KPI"].tables["tbl_KPI_21_Business_Confidence"].ref,
+                "A4:M368",
+            )
+        finally:
+            workbook.close()
+
+    def test_selects_latest_monthly_workbook_from_publication_page(self) -> None:
+        page = b"""
+        <!-- PUBLICATION ACCORDION ITEM -->
+        <span>Business Confidence Index for September 2026</span>
+        <a href="/documents/20117/2435267/Business_Confidence_Index.xlsx/sep?t=1"></a>
+        <!-- PUBLICATION ACCORDION ITEM -->
+        <span>Business Confidence Index for October 2026</span>
+        <a href="/documents/20117/2435267/Business_Confidence_Index.xlsx/oct?t=2"></a>
+        """
+        self.assertEqual(
+            latest_bci_workbook_url(page),
+            "https://www.stats.gov.sa/documents/20117/2435267/Business_Confidence_Index.xlsx/oct?t=2",
+        )
+
+    def test_extracts_index_and_percent_change_as_distinct_facts(self) -> None:
+        from datetime import datetime
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "2"
+        for _ in range(7):
+            sheet.append([None, None, None, None])
+        sheet.append([None, None, datetime(2026, 9, 1), datetime(2026, 10, 1)])
+        sheet.append([None, "Overall Business Confidence Index", 55.5, 56.0])
+        sheet.append([None, "Business Confidence Index for the Industry Sector", 54.0, "53.5*"])
+        change_sheet = workbook.create_sheet("3")
+        for _ in range(7):
+            change_sheet.append([None, None, None, None])
+        change_sheet.append([None, None, datetime(2026, 9, 1), datetime(2026, 10, 1)])
+        change_sheet.append([None, "Overall Business Confidence Index", "-", 0.015])
+        change_sheet.append([None, "Business Confidence Index for the Industry Sector", "-", -0.02])
+        content = BytesIO()
+        workbook.save(content)
+
+        facts = extract_business_confidence(content.getvalue(), "https://example/bci.xlsx")
+
+        self.assertEqual(len(facts), 6)
+        overall = next(fact for fact in facts if "Overall" in fact["SourceTable"])
+        preliminary = next(fact for fact in facts if fact["ObservationStatus"] == "Preliminary")
+        overall_change = next(
+            fact for fact in facts
+            if "Overall" in fact["SourceTable"] and "Monthly Rate of Change" in fact["SourceTable"]
+        )
+        self.assertEqual(overall["PeriodStart"], "2026-09-01")
+        self.assertEqual(overall["Value"], 55.5)
+        self.assertEqual(overall["Unit"], "index points")
+        self.assertEqual(preliminary["Value"], 53.5)
+        self.assertEqual(overall_change["PeriodStart"], "2026-10-01")
+        self.assertEqual(overall_change["Value"], 1.5)
+        self.assertEqual(overall_change["Unit"], "percent")
+        self.assertTrue(all(fact["KPI_ID"] == "KPI_21" for fact in facts))
+        self.assertEqual(len({fact["SourceTable"] for fact in facts}), 4)
+
+    def test_metadata_uses_gastat_page_and_monthly_frequency(self) -> None:
+        catalog = [{"KPI_ID": "KPI_21"}]
+        sources = {"KPI_21": {"ExtractedDataURL": "https://example/bci.xlsx"}}
+
+        apply_configured_source_metadata(catalog, sources)
+
+        self.assertEqual(catalog[0]["Source"], "General Authority for Statistics (GASTAT)")
+        self.assertEqual(catalog[0]["SourceURL"], GASTAT_BCI_SOURCE_PAGE)
+        self.assertEqual(catalog[0]["Frequency_or_TimeFrame"], "Monthly")
+        self.assertEqual(sources["KPI_21"]["PrimarySourceURL"], GASTAT_BCI_SOURCE_PAGE)
+        self.assertEqual(sources["KPI_21"]["ExtractedDataURL"], "https://example/bci.xlsx")
 
 
 class GastatStsFileTests(unittest.TestCase):

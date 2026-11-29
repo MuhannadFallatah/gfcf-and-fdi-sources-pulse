@@ -67,6 +67,9 @@ GASTAT_KPI08_SOURCE_PAGE = (
 GASTAT_KPI13_SOURCE_PAGE = (
     "https://www.stats.gov.sa/ar/statistics-tabs?tab=436312&category=123342"
 )
+GASTAT_BCI_SOURCE_PAGE = (
+    "https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=1340144"
+)
 GASTAT_TOTAL_EXPORTS_REPORT_URL = (
     "https://database.stats.gov.sa/Build_Reports/main/home/build-report?reportData=9516298&fetchSavedSlice=true"
 )
@@ -79,7 +82,12 @@ ITR_WORKBOOK_URL = (
 ITR_FILE_LINK = re.compile(r"/documents/20117/2435267/(ITR[^/\"'\s<>]*)/([^\"'\s<>]+)")
 MONTHLY_FILE_PERIOD = re.compile(r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s_+\-]*(20\d{2})", re.IGNORECASE)
 STS_FILE_LINK = re.compile(r"/documents/20117/2435267/(STS[^/\"'\s<>]*)/([^\"'\s<>]+)", re.IGNORECASE)
+BCI_FILE_LINK = re.compile(r'href=["\']([^"\']+\.xlsx/[^"\']+)["\']', re.IGNORECASE)
 ITR_MONTH_NAMES = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+GASTAT_BCI_NOTE = (
+    "Monthly Business Confidence Index values from Table 2 and monthly rates of change from Table 3 "
+    "of the newest GASTAT publication workbook. Rates are converted from ratios to percent."
+)
 KPI08_ITR_NOTE = (
     "Extracted from the newest monthly GASTAT ITR workbook linked on the GASTAT goods-trade statistics page "
     "(table 1.2: national non-oil exports and re-exports as separate source-table facts), SAR million."
@@ -217,6 +225,7 @@ KPI_NAMES_EN = {
     "KPI_15": "Tadawul All Share Index (TASI)",
     "KPI_16": "Government capital expenditure",
     "KPI_16_1": "Government capital expenditure (MOF quarterly, KPI 16.1)",
+    "KPI_21": "Business Confidence Index",
 }
 KPI_SHEET_SLUGS = {
     "KPI_01": "PMI",
@@ -236,6 +245,7 @@ KPI_SHEET_SLUGS = {
     "KPI_15": "TASI",
     "KPI_16": "Govt_Capex",
     "KPI_16_1": "MOF_Capex",
+    "KPI_21": "Business_Confidence",
 }
 MONTHS = {
     name.lower(): number
@@ -382,6 +392,12 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             source_page_url = MOF_BUDGET_PERFORMANCE_PAGE
             route = f"MOF quarterly budget-performance reports: {url}"
             note = MOF_CAPEX_NOTE
+        elif kpi_id == "KPI_21":
+            source = sources.get(kpi_id, {})
+            url = source.get("ExtractedDataURL") or GASTAT_BCI_SOURCE_PAGE
+            source_page_url = GASTAT_BCI_SOURCE_PAGE
+            route = f"Newest monthly GASTAT Business Confidence Index workbook from: {source_page_url}"
+            note = GASTAT_BCI_NOTE
         elif kpi_id == "KPI_13":
             source = sources.get(kpi_id, {})
             url = source.get("ExtractedDataURL") or item.get("VerifiedData_or_API_ReferenceURL")
@@ -432,6 +448,13 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "APIMatchStatus": "Verified official quarterly reports",
                 "ExtractionStatus": "Live quarterly report extraction configured",
             })
+        if kpi_id == "KPI_21":
+            item.update({
+                "Source": "General Authority for Statistics (GASTAT)",
+                "Frequency_or_TimeFrame": "Monthly",
+                "APIMatchStatus": "Live workbook extraction configured",
+                "ExtractionStatus": "Live workbook extraction configured",
+            })
         if kpi_id == "KPI_15":
             item.update({
                 "Source": "Saudi Exchange",
@@ -453,6 +476,7 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             "ExtractionStatus": (
                 "Live API extraction configured" if kpi_id == "KPI_16"
                 else "Live quarterly report extraction configured" if kpi_id == "KPI_16_1"
+                else "Live workbook extraction configured" if kpi_id == "KPI_21"
                 else "Live daily report extraction configured" if kpi_id == "KPI_15"
                 else "Refresh paused by request" if kpi_id == "KPI_14"
                 else "Extracted"
@@ -574,6 +598,26 @@ def latest_sts_workbook_url(page: bytes) -> str:
             latest = (period, f"https://www.stats.gov.sa/documents/20117/2435267/{file_name}/{token}")
     if latest is None:
         raise ValueError("No monthly STS workbook was found on the GASTAT statistics page.")
+    return latest[1]
+
+
+def latest_bci_workbook_url(page: bytes) -> str:
+    html = unescape(page.decode("utf-8", "replace"))
+    latest: tuple[tuple[int, int], str] | None = None
+    for block in re.split(r"<!--\s*PUBLICATION ACCORDION ITEM\s*-->", html, flags=re.IGNORECASE):
+        publication = re.sub(r"<[^>]+>", " ", block)
+        if not re.search(r"Business\s+Confidence\s+Index", publication, re.IGNORECASE):
+            continue
+        match = MONTHLY_FILE_PERIOD.search(publication)
+        if not match:
+            continue
+        period = (int(match.group(2)), ITR_MONTH_NAMES.index(match.group(1).lower()) + 1)
+        for href in BCI_FILE_LINK.findall(block):
+            url = urljoin("https://www.stats.gov.sa/", href)
+            if latest is None or period > latest[0]:
+                latest = (period, url)
+    if latest is None:
+        raise ValueError("No monthly Business Confidence Index workbook was found on the GASTAT page.")
     return latest[1]
 
 
@@ -1733,6 +1777,87 @@ def extract_building_permits(content: bytes, source_url: str) -> list[dict[str, 
     return result
 
 
+def extract_business_confidence(content: bytes, source_url: str) -> list[dict[str, Any]]:
+    try:
+        workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+    except Exception as error:
+        raise ValueError(f"Unable to read GASTAT Business Confidence Index workbook: {error}") from error
+
+    try:
+        facts: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, str]] = set()
+        has_overall_index = False
+        has_overall_change = False
+        for sheet_name, table_name, measure, unit, multiplier in (
+            ("2", "Table 2", "Index Value", "index points", 1.0),
+            ("3", "Table 3", "Monthly Rate of Change", "percent", 100.0),
+        ):
+            if sheet_name not in workbook.sheetnames:
+                raise ValueError(f"GASTAT Business Confidence Index workbook has no {table_name} time series.")
+            rows = list(workbook[sheet_name].iter_rows(values_only=True))
+            if len(rows) < 9:
+                raise ValueError(f"GASTAT Business Confidence Index {table_name} is missing its period or series rows.")
+            periods = {
+                index: value.date() if isinstance(value, datetime) else value
+                for index, value in enumerate(rows[7])
+                if index >= 2 and isinstance(value, (date, datetime))
+            }
+            if not periods:
+                raise ValueError(f"GASTAT Business Confidence Index {table_name} contains no monthly periods.")
+
+            for row in rows[8:]:
+                series = row[1] if len(row) > 1 else None
+                if not isinstance(series, str) or not re.search(
+                    r"Business\s+Confidence\s+Index", series, re.IGNORECASE
+                ):
+                    continue
+                series = series.strip()
+                for index, period in periods.items():
+                    if index >= len(row):
+                        continue
+                    raw_value = row[index]
+                    if raw_value is None or (
+                        isinstance(raw_value, str) and raw_value.strip() in {"", "-", "–", "—"}
+                    ):
+                        continue
+                    if isinstance(raw_value, bool):
+                        raise ValueError(f"Invalid BCI {measure} for {series} in {period:%Y-%m}.")
+                    try:
+                        value = float(str(raw_value).replace(",", "").replace("*", "").strip()) * multiplier
+                    except (TypeError, ValueError) as error:
+                        raise ValueError(f"Invalid BCI {measure} for {series} in {period:%Y-%m}.") from error
+                    key = (period.isoformat(), series, measure)
+                    if key in seen:
+                        raise ValueError(
+                            f"GASTAT Business Confidence Index repeats {series} {measure} for {period:%Y-%m}."
+                        )
+                    seen.add(key)
+                    facts.append(make_fact(
+                        "KPI_21",
+                        period.year,
+                        period.month,
+                        value,
+                        unit,
+                        f"GASTAT BCI {table_name} - {series} - {measure}",
+                        source_url,
+                        f"{GASTAT_BCI_NOTE} Series: {series}; measure: {measure}."
+                        + (" Source ratio converted to percent." if multiplier != 1 else ""),
+                        "Preliminary" if isinstance(raw_value, str) and "*" in raw_value else "Reported",
+                    ))
+                    if re.search(r"\bOverall\b", series, re.IGNORECASE):
+                        if measure == "Index Value":
+                            has_overall_index = True
+                        else:
+                            has_overall_change = True
+        if not facts or not has_overall_index or not has_overall_change:
+            raise ValueError(
+                "GASTAT Business Confidence Index workbook is missing the overall index or rate-of-change series."
+            )
+        return sorted(facts, key=lambda fact: (fact["PeriodStart"], fact["SourceTable"]))
+    finally:
+        workbook.close()
+
+
 class MartService:
     def __init__(self, workbook_path: Path, refresh_minutes: int) -> None:
         self.workbook_path = workbook_path
@@ -2036,6 +2161,14 @@ class MartService:
             errors["KPI_13"] = str(error)
 
         try:
+            bci_page = download_bytes(GASTAT_BCI_SOURCE_PAGE)
+            bci_url = latest_bci_workbook_url(bci_page)
+            extracted["KPI_21"] = extract_business_confidence(fetch(bci_url), bci_url)
+            notes["KPI_21"] = GASTAT_BCI_NOTE
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            errors["KPI_21"] = str(error)
+
+        try:
             bulletin_url = latest_sama_bulletin_url(download_bytes(SAMA_KPI06_SOURCE_PAGE))
             extracted["KPI_06"] = extract_sama_private_imports(fetch(bulletin_url), bulletin_url)
             notes["KPI_06"] = KPI06_NOTE
@@ -2044,7 +2177,7 @@ class MartService:
 
         replace_ids = {
             "KPI_01", "KPI_02", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
-            "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1"
+            "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21"
         }
         successful = {
             kpi_id: rows for kpi_id, rows in extracted.items()
@@ -2082,6 +2215,8 @@ class MartService:
                 ] = MOF_BUDGET_PERFORMANCE_PAGE
             if "KPI_13" in successful:
                 self._data["sources"].setdefault("KPI_13", {"KPI_ID": "KPI_13"})["ExtractedDataURL"] = permits_url
+            if "KPI_21" in successful:
+                self._data["sources"].setdefault("KPI_21", {"KPI_ID": "KPI_21"})["ExtractedDataURL"] = bci_url
             if "KPI_06" in successful:
                 self._data["sources"].setdefault("KPI_06", {"KPI_ID": "KPI_06"})["ExtractedDataURL"] = bulletin_url
             for kpi_id in (
@@ -2092,6 +2227,7 @@ class MartService:
                 "KPI_15",
                 "KPI_16",
                 "KPI_16_1",
+                "KPI_21",
             ):
                 if kpi_id in successful:
                     periods = sorted(
@@ -2119,6 +2255,8 @@ class MartService:
                     item["API_or_DataRoute"] = (
                         f"MOF quarterly budget-performance reports: {MOF_BUDGET_PERFORMANCE_PAGE}"
                     )
+                if kpi_id == "KPI_21" and kpi_id in successful:
+                    item["API_or_DataRoute"] = f"GASTAT BCI workbook: {bci_url}"
                 if kpi_id == "KPI_13" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"GASTAT STS workbook: {permits_url}"
                 if kpi_id == "KPI_10":
@@ -2246,7 +2384,7 @@ class MartService:
                     "sourceAccessStatus": source.get("ExtractionStatus"),
                     "liveExtractionConfigured": kpi_id in {
                         "KPI_01", "KPI_02", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
-                        "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1"
+                        "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21"
                     },
                 }
             )
@@ -2264,7 +2402,8 @@ class MartService:
                 "for KPI 04, SAMA weekly POS reports for KPI 02, and Yamama Cement monthly sales for KPI 03; "
                 "it downloads official Excel reports "
                 "from GASTAT for KPIs 05, 07, and 12 (fixed database-report routes), reads the newest monthly "
-                "ITR workbook for KPIs 08 and 11 and the newest monthly STS workbook for KPI 13 from their "
+                "ITR workbook for KPIs 08 and 11, the newest monthly STS workbook for KPI 13, and the newest "
+                "Business Confidence Index workbook for KPI 21 from their "
                 "GASTAT statistics pages, and uses DataSaudi's Ministry of Finance "
                 "quarterly capital-expenditure series for KPI 16 and the separate quarterly MOF "
                 "budget-performance reports for KPI 16.1. KPI 15 updates recent final daily closes from the "

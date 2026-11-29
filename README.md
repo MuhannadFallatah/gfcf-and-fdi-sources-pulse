@@ -1,7 +1,7 @@
 # Saudi KPI Data Monitor — GitHub Pages
 
-This repository template provides a static dashboard for 16 Saudi KPI groups,
-including the separate quarterly MOF series KPI 16.1,
+This repository template provides a static dashboard for 17 Saudi KPI groups
+and 18 data series, including the separate quarterly MOF series KPI 16.1,
 plus a scheduled GitHub Actions job that extracts available official GASTAT
 workbooks and rebuilds the Excel and JSON downloads.
 
@@ -79,6 +79,11 @@ provide quarterly values in SAR million. Available quarterly reports begin in
 Q1 2022; each annual report supplies that year's quarterly observations, up to
 the latest quarter published. It is exported separately from KPI 16 as
 `KPI_16_1.json` and in its own `KPI_16_1_MOF_Capex` worksheet/table.
+KPI 21 uses GASTAT's newest monthly
+[Business Confidence Index workbook](https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=1340144).
+It includes index values from Table 2 and rates of change from Table 3 as
+separate facts with distinct `SourceTable` labels; rate ratios are converted
+to percent. The combined observations are in the workbook's `21_KPI` sheet.
 KPI 6 uses the newest SAMA
 [Monthly Statistical Bulletin](https://www.sama.gov.sa/ar-sa/statistics/pages/monthlystatistics.aspx)
 workbook discovered at each refresh: the monthly Grand Total of Table 20
@@ -111,7 +116,8 @@ refresh. The exporter produces:
 - `docs/data/refresh-logs.json` (latest result per KPI; see `docs/logs.html`)
 - `docs/refresh-history/index.json` and one JSON log snapshot per workflow run
 - `docs/data/facts.json`
-- `docs/data/kpi/KPI_01.json` through `KPI_16.json`, plus `KPI_16_1.json`,
+- `docs/data/kpi/KPI_01.json` through `KPI_16.json`, plus `KPI_16_1.json`
+  and `KPI_21.json`,
   and `docs/data/kpi/index.json`
 - `docs/data/Saudi_KPI_Extract.xlsx`
 - `docs/archive/index.json` and one `docs/archive/YYYY-MM-DD.json.gz` full snapshot per day
