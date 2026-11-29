@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timedelta, timezone
 import tempfile
 import threading
 import unittest
@@ -30,6 +31,7 @@ from kpi_dashboard import (
     PUBLISHED_KPI_URL,
     INVESTING_CDS_URL,
     SAUDI_EXCHANGE_TASI_URL,
+    SAUDI_EXCHANGE_TASI_API_URL,
     WORKBOOK_PATH,
     GASTAT_KPI08_SOURCE_PAGE,
     GASTAT_KPI13_SOURCE_PAGE,
@@ -52,6 +54,7 @@ from kpi_dashboard import (
     extract_investing_cds,
     merge_cds_history,
     extract_saudi_exchange_tasi,
+    extract_saudi_exchange_tasi_api,
     merge_tasi_history,
     extract_datasaudi_tasi,
     workbook_data,
@@ -65,6 +68,48 @@ from kpi_dashboard import (
 )
 
 
+class TasiApiSnapshotTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.history = [{"KPI_ID": "KPI_15", "PeriodStart": "2026-11-26", "PeriodEnd": "2026-11-26", "Value": 9923.65, "VolumeTraded": 62000000, "TradeCount": 130000}]
+
+    def _response(self, *, status: int, previous_close: float = 9923.65) -> bytes:
+        return json.dumps({"marketStatusCode": status, "tasiBean": {"tasiTodaysSummaryBean": {"openPrice": 9930.57, "indexPrice": 9953.77, "netChange": 30.12, "percentChange": 0.3, "previouseIndexPrice": previous_close, "volumeTraded": 62552514, "highPrice": 9976.69, "lowPrice": 9930.55, "turnOver": 820816266.24, "noOfTrades": 131790, "status": status}}}).encode("utf-8")
+
+    def test_records_only_post_close_daily_snapshot(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from kpi_dashboard import SAUDI_EXCHANGE_TASI_API_URL, extract_saudi_exchange_tasi_api
+        observed_at = datetime(2026, 11, 29, 15, 30, tzinfo=timezone(timedelta(hours=3)))
+        facts, note = extract_saudi_exchange_tasi_api(self._response(status=0), observed_at, self.history)
+        self.assertEqual(len(facts), 1)
+        self.assertEqual(facts[0]["PeriodStart"], "2026-11-29")
+        self.assertEqual(facts[0]["Value"], 9953.77)
+        self.assertEqual(facts[0]["SourceURL"], SAUDI_EXCHANGE_TASI_API_URL)
+        self.assertIn("post-close", note)
+
+    def test_intraday_snapshot_is_not_stored_as_final_close(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from kpi_dashboard import extract_saudi_exchange_tasi_api
+        observed_at = datetime(2026, 11, 29, 11, 40, tzinfo=timezone(timedelta(hours=3)))
+        facts, note = extract_saudi_exchange_tasi_api(self._response(status=2), observed_at, self.history)
+        self.assertEqual(facts, [])
+        self.assertIn("no intraday value", note)
+
+    def test_previous_close_must_match_retained_history(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from kpi_dashboard import extract_saudi_exchange_tasi_api
+        observed_at = datetime(2026, 11, 29, 15, 30, tzinfo=timezone(timedelta(hours=3)))
+        with self.assertRaisesRegex(ValueError, "does not match retained history"):
+            extract_saudi_exchange_tasi_api(self._response(status=0, previous_close=9900.0), observed_at, self.history)
+
+    def test_weekend_snapshot_is_skipped(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from kpi_dashboard import extract_saudi_exchange_tasi_api
+        observed_at = datetime(2026, 11, 27, 15, 30, tzinfo=timezone(timedelta(hours=3)))
+        facts, note = extract_saudi_exchange_tasi_api(self._response(status=0), observed_at, self.history)
+        self.assertEqual(facts, [])
+        self.assertIn("No Saudi Exchange trading session", note)
+
+
 class TasiInitialBaselineTests(unittest.TestCase):
     def test_metadata_registers_the_live_daily_exchange_source(self) -> None:
         catalog = [{"KPI_ID": "KPI_15"}]
@@ -75,7 +120,7 @@ class TasiInitialBaselineTests(unittest.TestCase):
         self.assertEqual(catalog[0]["Source"], "Saudi Exchange")
         self.assertEqual(catalog[0]["Frequency_or_TimeFrame"], "Daily")
         self.assertEqual(catalog[0]["ExtractionStatus"], "Live daily report extraction configured")
-        self.assertEqual(sources["KPI_15"]["PrimarySourceURL"], SAUDI_EXCHANGE_TASI_URL)
+        self.assertEqual(sources["KPI_15"]["PrimarySourceURL"], SAUDI_EXCHANGE_TASI_API_URL)
 
     def test_daily_initial_load_covers_full_source_history(self) -> None:
         rows = [
@@ -94,6 +139,7 @@ class TasiInitialBaselineTests(unittest.TestCase):
         service = MartService(WORKBOOK_PATH, 1440)
         with (
             patch("kpi_dashboard.download_bytes", side_effect=OSError("source unavailable")),
+            patch("kpi_dashboard.download_saudi_exchange_tasi_api", side_effect=OSError("source unavailable")),
             patch("kpi_dashboard.download_saudi_exchange_tasi_page", side_effect=OSError("source unavailable")),
             patch("kpi_dashboard.post_json", side_effect=OSError("source unavailable")),
         ):
@@ -212,6 +258,7 @@ class TasiInitialBaselineTests(unittest.TestCase):
             raise OSError("provider unavailable")
 
         with (
+            patch("kpi_dashboard.download_saudi_exchange_tasi_api", side_effect=OSError("API unavailable")),
             patch("kpi_dashboard.download_saudi_exchange_tasi_page", return_value=page),
             patch("kpi_dashboard.download_bytes", side_effect=published_or_unavailable),
             patch("kpi_dashboard.post_json", side_effect=OSError("provider unavailable")),
