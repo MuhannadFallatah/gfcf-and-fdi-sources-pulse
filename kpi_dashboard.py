@@ -26,7 +26,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
-from urllib.request import Request, urlopen
+from http.cookiejar import CookieJar
+from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener, urlopen
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
@@ -360,6 +361,13 @@ def download_bytes(url: str) -> bytes:
         return response.read()
 
 
+def saudi_exchange_opener():
+    return build_opener(
+        HTTPSHandler(context=tls_context()),
+        HTTPCookieProcessor(CookieJar()),
+    )
+
+
 def download_saudi_exchange_tasi_page() -> bytes:
     parsed = urlparse(SAUDI_EXCHANGE_TASI_URL)
     if parsed.scheme != "https" or parsed.hostname not in ALLOWED_HOSTS:
@@ -367,11 +375,12 @@ def download_saudi_exchange_tasi_page() -> bytes:
     request = Request(
         SAUDI_EXCHANGE_TASI_URL,
         headers={
-            "User-Agent": "Saudi-KPI-Monitor/1.0",
-            "Accept": "text/html",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
         },
     )
-    with urlopen(request, timeout=45, context=tls_context()) as response:
+    with saudi_exchange_opener().open(request, timeout=45) as response:
         if response.status != 200:
             raise OSError(f"Saudi Exchange returned HTTP {response.status}.")
         return response.read()
@@ -381,16 +390,35 @@ def download_saudi_exchange_tasi_api() -> bytes:
     parsed = urlparse(SAUDI_EXCHANGE_TASI_API_URL)
     if parsed.scheme != "https" or parsed.hostname not in ALLOWED_HOSTS:
         raise ValueError("TASI API refresh only allows the approved Saudi Exchange HTTPS endpoint.")
+    opener = saudi_exchange_opener()
+    page_request = Request(
+        SAUDI_EXCHANGE_TASI_URL,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    with opener.open(page_request, timeout=45) as response:
+        if response.status != 200:
+            raise OSError(f"Saudi Exchange source page returned HTTP {response.status} before API refresh.")
+        response.read()
+
     request = Request(
         SAUDI_EXCHANGE_TASI_API_URL,
         headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             "Accept": "application/json, text/javascript, */*; q=0.01",
+            "Accept-Language": "en-US,en;q=0.9",
             "Referer": SAUDI_EXCHANGE_TASI_URL,
+            "Origin": "https://www.saudiexchange.sa",
             "X-Requested-With": "XMLHttpRequest",
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
         },
     )
-    with urlopen(request, timeout=45, context=tls_context()) as response:
+    with opener.open(request, timeout=45) as response:
         if response.status != 200:
             raise OSError(f"Saudi Exchange TASI API returned HTTP {response.status}.")
         return response.read()
