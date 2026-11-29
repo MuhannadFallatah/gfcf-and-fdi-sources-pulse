@@ -20,7 +20,7 @@ repository.
 3. In repository **Settings → Pages**, set the build/deployment source to
    **GitHub Actions**.
 4. Run **Actions → Refresh and publish Saudi KPI dashboard → Run workflow**.
-5. The workflow refreshes daily at 05:00 UTC (08:00 Riyadh time). It can also be run manually from the Actions tab.
+5. The workflow refreshes daily at 12:30 UTC (15:30 Riyadh time), after the TASI market close. It can also be run manually from the Actions tab.
 
 The scheduled workflow publishes the report files and dashboard as a static
 site. File-based sources are refreshed from their listing pages so each run
@@ -55,11 +55,7 @@ tenor is not specified by the source), and KPI 14 (Investing.com daily Saudi
 user-provided CSV covering 2025-01-01 through 2026-11-04. Live KPI 14 refresh
 is paused by request; the existing 468 observations, including the latest
 67.61 bps close dated 2026-11-16, remain available and are not replaced or
-deleted), and KPI 15 (4,958 daily TASI closing values initially loaded from
-the Saudi Exchange Historical Reports page, covering 2007-01-06 through
-2026-11-15). The same page embeds recent daily final closes in its HTML; refreshes
-merge those rows by trading date with the full historical baseline and the
-previously published KPI 15 history, preserving earlier observations.
+deleted), and KPI 15 (daily TASI closes, initially loaded from the Saudi Exchange Historical Reports page, covering 2007-01-06 through 2026-11-15). Daily refreshes query the Saudi Exchange RefreshTradeDetailsServlet after market close, verify its previous close against retained history, skip intraday/weekend values, and fall back to the Historical Reports page if the API is unavailable.
 KPIs 05, 07 and 12 use GASTAT monthly trade database reports. KPIs 08 and 11
 use the newest monthly ITR workbook linked on GASTAT's [monthly goods-trade
 statistics page](https://www.stats.gov.sa/ar/statistics-tabs?tab=436312&category=123481).
