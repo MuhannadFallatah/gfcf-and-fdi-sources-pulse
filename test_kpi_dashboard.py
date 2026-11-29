@@ -75,6 +75,31 @@ class TasiApiSnapshotTests(unittest.TestCase):
     def _response(self, *, status: int, previous_close: float = 9923.65) -> bytes:
         return json.dumps({"marketStatusCode": status, "tasiBean": {"tasiTodaysSummaryBean": {"openPrice": 9930.57, "indexPrice": 9953.77, "netChange": 30.12, "percentChange": 0.3, "previouseIndexPrice": previous_close, "volumeTraded": 62552514, "highPrice": 9976.69, "lowPrice": 9930.55, "turnOver": 820816266.24, "noOfTrades": 131790, "status": status}}}).encode("utf-8")
 
+    def test_api_downloader_uses_same_origin_cookie_session(self) -> None:
+        from unittest.mock import MagicMock
+        from kpi_dashboard import (
+            SAUDI_EXCHANGE_TASI_API_URL,
+            SAUDI_EXCHANGE_TASI_URL,
+            download_saudi_exchange_tasi_api,
+        )
+
+        response = MagicMock()
+        response.__enter__.return_value.status = 200
+        response.__enter__.return_value.read.return_value = b"{}"
+        with patch("kpi_dashboard.build_opener") as build_opener:
+            opener = build_opener.return_value
+            opener.open.return_value = response
+
+            self.assertEqual(download_saudi_exchange_tasi_api(), b"{}")
+
+        self.assertEqual(opener.open.call_count, 2)
+        page_request = opener.open.call_args_list[0][0][0]
+        api_request = opener.open.call_args_list[1][0][0]
+        self.assertEqual(page_request.full_url, SAUDI_EXCHANGE_TASI_URL)
+        self.assertEqual(api_request.full_url, SAUDI_EXCHANGE_TASI_API_URL)
+        self.assertEqual(api_request.get_header("Origin"), "https://www.saudiexchange.sa")
+        self.assertEqual(api_request.get_header("X-requested-with"), "XMLHttpRequest")
+
     def test_records_only_post_close_daily_snapshot(self) -> None:
         from datetime import datetime, timedelta, timezone
         from kpi_dashboard import SAUDI_EXCHANGE_TASI_API_URL, extract_saudi_exchange_tasi_api
