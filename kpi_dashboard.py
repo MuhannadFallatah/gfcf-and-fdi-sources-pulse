@@ -118,6 +118,10 @@ SAUDI_EXCHANGE_TASI_URL = (
     "https://www.saudiexchange.sa/wps/portal/saudiexchange/newsandreports/"
     "reports-publications/historical-reports?locale=en"
 )
+SAUDI_EXCHANGE_TASI_API_URL = (
+    "https://www.saudiexchange.sa/tadawul.eportal.theme.helper/"
+    "RefreshTradeDetailsServlet"
+)
 TASI_BASELINE_NOTE = (
     "Daily TASI closes were initially loaded from the Saudi Exchange Historical Reports page "
     "for 2007-01-06 through 2026-11-15 (4,958 observations). Scheduled refreshes now merge "
@@ -127,6 +131,11 @@ TASI_REFRESH_NOTE = (
     "Daily final TASI close from the Saudi Exchange Historical Reports page "
     "(`previousClosePrice`). Recent report rows are merged by trading date with the source "
     "workbook and previously published history; the latest value is a final close, not an intraday quote."
+)
+TASI_API_REFRESH_NOTE = (
+    "The Saudi Exchange RefreshTradeDetailsServlet API provides a live TASI snapshot. The daily "
+    "indexPrice is recorded only after the session closes and only when its previous close matches "
+    "retained history; the Historical Reports page remains the fallback for final daily closes."
 )
 DATASAUDI_CAPEX_URL = (
     "https://api.datasaudi.sa/tesseract/data.jsonrecords"
@@ -368,6 +377,25 @@ def download_saudi_exchange_tasi_page() -> bytes:
         return response.read()
 
 
+def download_saudi_exchange_tasi_api() -> bytes:
+    parsed = urlparse(SAUDI_EXCHANGE_TASI_API_URL)
+    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_HOSTS:
+        raise ValueError("TASI API refresh only allows the approved Saudi Exchange HTTPS endpoint.")
+    request = Request(
+        SAUDI_EXCHANGE_TASI_API_URL,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "Referer": SAUDI_EXCHANGE_TASI_URL,
+            "X-Requested-With": "XMLHttpRequest",
+        },
+    )
+    with urlopen(request, timeout=45, context=tls_context()) as response:
+        if response.status != 200:
+            raise OSError(f"Saudi Exchange TASI API returned HTTP {response.status}.")
+        return response.read()
+
+
 def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dict[str, dict[str, Any]]) -> None:
     # KPI 16 uses DataSaudi; KPI 16.1 uses MOF's quarterly budget-performance reports.
     for item in catalog:
@@ -408,10 +436,10 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "Table 7 contains issued building permits, and starred 2026 values are preliminary."
             )
         elif kpi_id == "KPI_15":
-            url = SAUDI_EXCHANGE_TASI_URL
+            url = SAUDI_EXCHANGE_TASI_API_URL
             source_page_url = SAUDI_EXCHANGE_TASI_URL
-            route = "Daily TASI closing values embedded in the Saudi Exchange Historical Reports page"
-            note = TASI_REFRESH_NOTE
+            route = "Saudi Exchange RefreshTradeDetailsServlet API for post-close daily TASI values; Historical Reports page is the fallback"
+            note = TASI_API_REFRESH_NOTE
         elif kpi_id == "KPI_14":
             url = INVESTING_CDS_PAGE
             source_page_url = INVESTING_CDS_PAGE
@@ -1057,6 +1085,94 @@ def extract_saudi_exchange_tasi(content: bytes) -> list[dict[str, Any]]:
         fact["TradeCount"] = numeric_value(observation, "noOfTrades", integer=True)
         rows[period] = fact
     return [rows[period] for period in sorted(rows)]
+
+
+def extract_saudi_exchange_tasi_api(
+    content: bytes, observed_at: datetime, prior_history: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], str]:
+    try:
+        payload = json.loads(content)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("Saudi Exchange TASI API response is not valid JSON.") from error
+    if not isinstance(payload, dict):
+        raise ValueError("Saudi Exchange TASI API response must be a JSON object.")
+    tasi = payload.get("tasiBean")
+    summary = tasi.get("tasiTodaysSummaryBean") if isinstance(tasi, dict) else None
+    if not isinstance(summary, dict):
+        raise ValueError("Saudi Exchange TASI API response contains no daily summary.")
+
+    close = numeric_value(summary, "indexPrice")
+    previous_close = numeric_value(summary, "previouseIndexPrice")
+    if close is None or close <= 0 or previous_close is None or previous_close <= 0:
+        raise ValueError("Saudi Exchange TASI API response contains an invalid close value.")
+
+    status_values = [payload.get("marketStatusCode"), summary.get("status")]
+    try:
+        status_codes = {int(value) for value in status_values if value is not None}
+    except (TypeError, ValueError) as error:
+        raise ValueError("Saudi Exchange TASI API response has an invalid market status.") from error
+    if not status_codes:
+        raise ValueError("Saudi Exchange TASI API response has no market status.")
+
+    observation_date = observed_at.date()
+    if observation_date.weekday() in {4, 5}:
+        return [], "No Saudi Exchange trading session is scheduled today; existing TASI history was retained."
+
+    history = [
+        fact for fact in prior_history
+        if isinstance(fact, dict) and fact.get("KPI_ID") == "KPI_15" and fact.get("PeriodStart")
+    ]
+    earlier_history = [
+        fact for fact in history
+        if str(fact["PeriodStart"]).split("T", 1)[0] < observation_date.isoformat()
+    ]
+    if not earlier_history:
+        raise ValueError("Saudi Exchange TASI API cannot verify the previous close against retained history.")
+    previous_fact = max(earlier_history, key=lambda fact: str(fact["PeriodStart"]))
+    retained_close = numeric_value(previous_fact, "Value")
+    if retained_close is None or abs(previous_close - retained_close) > 0.01:
+        raise ValueError("Saudi Exchange TASI API previous close does not match retained history; refusing to guess the trading date.")
+
+    after_close = observed_at.hour * 60 + observed_at.minute >= 15 * 60 + 15
+    if not after_close or 2 in status_codes:
+        return [], "Saudi Exchange API responded and verified the previous close; no intraday value was recorded as a daily final close."
+
+    volume = numeric_value(summary, "volumeTraded", integer=True)
+    trade_count = numeric_value(summary, "noOfTrades", integer=True)
+    if not volume or not trade_count:
+        return [], "Saudi Exchange API reported no completed TASI session; existing daily history was retained."
+
+    same_day = [
+        fact for fact in history
+        if str(fact["PeriodStart"]).split("T", 1)[0] == observation_date.isoformat()
+    ]
+    if not same_day:
+        old_volume = numeric_value(previous_fact, "VolumeTraded", integer=True)
+        old_trade_count = numeric_value(previous_fact, "TradeCount", integer=True)
+        if old_volume == volume and old_trade_count == trade_count:
+            return [], "Saudi Exchange API has no new TASI trading-session figures; existing daily history was retained."
+
+    fact = make_fact(
+        "KPI_15",
+        observation_date.year,
+        observation_date.month,
+        close,
+        "index points",
+        "Saudi Exchange RefreshTradeDetailsServlet - TASI daily market summary",
+        SAUDI_EXCHANGE_TASI_API_URL,
+        TASI_API_REFRESH_NOTE,
+    )
+    period = observation_date.isoformat()
+    fact["PeriodStart"] = fact["PeriodEnd"] = period
+    fact["MonthName"] = observation_date.strftime("%b %d")
+    fact["Open"] = numeric_value(summary, "openPrice")
+    fact["High"] = numeric_value(summary, "highPrice")
+    fact["Low"] = numeric_value(summary, "lowPrice")
+    fact["Close"] = close
+    fact["VolumeTraded"] = volume
+    fact["TurnoverSAR"] = numeric_value(summary, "turnOver")
+    fact["TradeCount"] = trade_count
+    return [fact], "Saudi Exchange API returned a post-close TASI value verified against the retained previous close."
 
 
 def merge_tasi_history(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2026,7 +2142,6 @@ class MartService:
             errors["KPI_16_1"] = str(error)
 
         try:
-            recent_tasi = extract_saudi_exchange_tasi(download_saudi_exchange_tasi_page())
             previous = json.loads(
                 download_bytes(
                     PUBLISHED_KPI_URL.format(kpi_id="KPI_15") + f"?t={int(time.time())}"
@@ -2040,17 +2155,35 @@ class MartService:
                 for fact in published_history
             ):
                 raise ValueError("Published KPI 15 history contains no daily observations.")
+            known_history = merge_tasi_history(existing_facts, published_history)
+            api_note = None
+            try:
+                recent_tasi, api_note = extract_saudi_exchange_tasi_api(
+                    download_saudi_exchange_tasi_api(),
+                    datetime.now(timezone(timedelta(hours=3))),
+                    known_history,
+                )
+            except (OSError, ValueError, KeyError, IndexError) as api_error:
+                try:
+                    recent_tasi = extract_saudi_exchange_tasi(download_saudi_exchange_tasi_page())
+                except (OSError, ValueError, KeyError, IndexError) as page_error:
+                    raise OSError(
+                        f"Saudi Exchange API failed ({api_error}); Historical Reports fallback failed ({page_error})."
+                    ) from page_error
             extracted["KPI_15"] = merge_tasi_history(
                 existing_facts,
                 published_history,
                 recent_tasi,
             )
-            latest_tasi = recent_tasi[-1]
-            notes["KPI_15"] = (
-                f"Updated {len(recent_tasi)} recent daily closes from the Saudi Exchange; "
-                f"latest final close is {latest_tasi['Value']} index points on {latest_tasi['PeriodEnd']}. "
-                "Existing daily history was retained."
-            )
+            if recent_tasi:
+                latest_tasi = recent_tasi[-1]
+                notes["KPI_15"] = (
+                    f"Updated {len(recent_tasi)} recent daily closes from the Saudi Exchange; "
+                    f"latest final close is {latest_tasi['Value']} index points on {latest_tasi['PeriodEnd']}. "
+                    "Existing daily history was retained."
+                )
+            else:
+                notes["KPI_15"] = api_note or "Saudi Exchange API was checked; existing daily history was retained."
         except (OSError, ValueError, KeyError, IndexError) as error:
             errors["KPI_15"] = str(error)
 
