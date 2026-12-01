@@ -1,7 +1,7 @@
 # Saudi KPI Data Monitor — GitHub Pages
 
-This repository template provides a static dashboard for 17 Saudi KPI groups
-and 18 data series, including the separate quarterly MOF series KPI 16.1,
+This repository template provides a static dashboard for 18 Saudi KPI groups
+and 19 data series, including the separate quarterly MOF series KPI 16.1,
 plus a scheduled GitHub Actions job that extracts available official GASTAT
 workbooks and rebuilds the Excel and JSON downloads.
 
@@ -80,6 +80,12 @@ KPI 21 uses GASTAT's newest monthly
 It includes index values from Table 2 and rates of change from Table 3 as
 separate facts with distinct `SourceTable` labels; rate ratios are converted
 to percent. The combined observations are in the workbook's `21_KPI` sheet.
+KPI 25 uses the GASTAT annual Operating Surplus Value API by economic activity
+and employee-size class for 2010–2017. API values remain unscaled because the
+source does not specify their unit or scale. The 2025 national total comes from
+the Structural Business Statistics 2025 summary and is reported in thousand
+Saudi riyals; all 1,001 facts are included in the workbook's `25_KPI` sheet.
+See the [GASTAT statistics page](https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038).
 KPI 6 uses the newest SAMA
 [Monthly Statistical Bulletin](https://www.sama.gov.sa/ar-sa/statistics/pages/monthlystatistics.aspx)
 workbook discovered at each refresh: the monthly Grand Total of Table 20
@@ -112,8 +118,8 @@ refresh. The exporter produces:
 - `docs/data/refresh-logs.json` (latest result per KPI; see `docs/logs.html`)
 - `docs/refresh-history/index.json` and one JSON log snapshot per workflow run
 - `docs/data/facts.json`
-- `docs/data/kpi/KPI_03.json` through `KPI_18.json`, plus `KPI_16_1.json`
-  and `KPI_21.json`,
+- `docs/data/kpi/KPI_03.json` through `KPI_18.json`, plus `KPI_16_1.json`,
+  `KPI_21.json`, and `KPI_25.json`,
   and `docs/data/kpi/index.json`
 - `docs/data/Saudi_KPI_Extract.xlsx`
 - `docs/archive/index.json` and one `docs/archive/YYYY-MM-DD.json.gz` full snapshot per day

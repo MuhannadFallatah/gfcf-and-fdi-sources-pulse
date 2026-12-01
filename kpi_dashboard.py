@@ -43,6 +43,7 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("KPI_PORT", "8765"))
 ALLOWED_HOSTS = {
     "www.stats.gov.sa",
+    "api.stats.gov.sa",
     "api.datasaudi.sa",
     "www.sama.gov.sa",
     "www.yamamacement.com",
@@ -71,6 +72,14 @@ GASTAT_KPI13_SOURCE_PAGE = (
 GASTAT_BCI_SOURCE_PAGE = (
     "https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=1340144"
 )
+GASTAT_KPI25_SOURCE_PAGE = (
+    "https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038"
+)
+GASTAT_KPI25_API_URL = "https://api.stats.gov.sa/v1/stats/DPV_IB_YEAR_EFIB010205"
+GASTAT_KPI25_REPORT_URL = (
+    "https://www.stats.gov.sa/documents/20117/2435267/%E2%80%8F%E2%80%8FStructural+Business+Statistics+2025.xlsx/"
+    "6c6609ae-b647-f9e5-1020-2ac83f62eb12?t=1793201777881"
+)
 GASTAT_TOTAL_EXPORTS_REPORT_URL = (
     "https://database.stats.gov.sa/Build_Reports/main/home/build-report?reportData=9516298&fetchSavedSlice=true"
 )
@@ -88,6 +97,11 @@ ITR_MONTH_NAMES = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep"
 GASTAT_BCI_NOTE = (
     "Monthly Business Confidence Index values from Table 2 and monthly rates of change from Table 3 "
     "of the newest GASTAT publication workbook. Rates are converted from ratios to percent."
+)
+GASTAT_KPI25_NOTE = (
+    "Annual operating surplus by economic activity and establishment size from GASTAT. API observations "
+    "retain source dimensions and are unscaled because the API does not specify their unit. The 2025 "
+    "national total is taken from the Structural Business Statistics 2025 summary, in thousand Saudi riyals."
 )
 KPI08_ITR_NOTE = (
     "Extracted from the newest monthly GASTAT ITR workbook linked on the GASTAT goods-trade statistics page "
@@ -214,6 +228,12 @@ FACT_HEADERS = (
     "VolumeTraded",
     "TurnoverSAR",
     "TradeCount",
+    "EconomicActivityCode",
+    "EconomicActivityNameEnglish",
+    "EconomicActivityNameArabic",
+    "EmployeeSizeClassCode",
+    "EmployeeSizeClassEnglish",
+    "EmployeeSizeClassArabic",
 )
 FACT_EXPORT_HEADERS = (*FACT_HEADERS[:2], "KPI_Name", *FACT_HEADERS[2:])
 BEC_CODES = {"112", "212", "312", "412", "512", "612", "712", "812"}
@@ -236,6 +256,7 @@ KPI_NAMES_EN = {
     "KPI_17": "Purchasing Managers' Index (PMI)",
     "KPI_18": "Point-of-sale transactions (POS)",
     "KPI_21": "Business Confidence Index",
+    "KPI_25": "Operating Surplus Value",
 }
 KPI_SHEET_SLUGS = {
     "KPI_03": "Cement_Sales",
@@ -256,6 +277,7 @@ KPI_SHEET_SLUGS = {
     "KPI_17": "PMI",
     "KPI_18": "POS_Transactions",
     "KPI_21": "Business_Confidence",
+    "KPI_25": "Operating_Surplus",
 }
 MONTHS = {
     name.lower(): number
@@ -454,6 +476,14 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             source_page_url = GASTAT_BCI_SOURCE_PAGE
             route = f"Newest monthly GASTAT Business Confidence Index workbook from: {source_page_url}"
             note = GASTAT_BCI_NOTE
+        elif kpi_id == "KPI_25":
+            url = GASTAT_KPI25_API_URL
+            source_page_url = GASTAT_KPI25_SOURCE_PAGE
+            route = (
+                f"GASTAT annual operating-surplus API: {url}; "
+                f"2025 total from: {GASTAT_KPI25_REPORT_URL}"
+            )
+            note = GASTAT_KPI25_NOTE
         elif kpi_id == "KPI_13":
             source = sources.get(kpi_id, {})
             url = source.get("ExtractedDataURL") or item.get("VerifiedData_or_API_ReferenceURL")
@@ -486,7 +516,9 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             "VerifiedData_or_API_ReferenceURL": source_page_url,
             "Access_Caveat": (
                 "Quarterly MOF budget-performance reports are available from Q1 2022; earlier quarters are not included."
-                if kpi_id == "KPI_16_1" else None
+                if kpi_id == "KPI_16_1" else
+                "The GASTAT API does not declare the value unit or scale; its values are retained unscaled."
+                if kpi_id == "KPI_25" else None
             ),
             "ExtractionNote": note,
         })
@@ -511,6 +543,13 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "APIMatchStatus": "Live workbook extraction configured",
                 "ExtractionStatus": "Live workbook extraction configured",
             })
+        if kpi_id == "KPI_25":
+            item.update({
+                "Source": "General Authority for Statistics (GASTAT)",
+                "Frequency_or_TimeFrame": "Yearly",
+                "APIMatchStatus": "Verified official API and 2025 publication",
+                "ExtractionStatus": "Live API and publication extraction configured",
+            })
         if kpi_id == "KPI_15":
             item.update({
                 "Source": "Saudi Exchange",
@@ -533,6 +572,7 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "Live API extraction configured" if kpi_id == "KPI_16"
                 else "Live quarterly report extraction configured" if kpi_id == "KPI_16_1"
                 else "Live workbook extraction configured" if kpi_id == "KPI_21"
+                else "Live API and publication extraction configured" if kpi_id == "KPI_25"
                 else "Live daily report extraction configured" if kpi_id == "KPI_15"
                 else "Refresh paused by request" if kpi_id == "KPI_14"
                 else "Extracted"
@@ -824,7 +864,164 @@ def make_fact(
         "VolumeTraded": None,
         "TurnoverSAR": None,
         "TradeCount": None,
+        "EconomicActivityCode": None,
+        "EconomicActivityNameEnglish": None,
+        "EconomicActivityNameArabic": None,
+        "EmployeeSizeClassCode": None,
+        "EmployeeSizeClassEnglish": None,
+        "EmployeeSizeClassArabic": None,
     }
+
+
+def make_annual_fact(
+    kpi_id: str,
+    year: int,
+    value: float,
+    unit: str,
+    source_table: str,
+    source_url: str,
+    source_note: str,
+) -> dict[str, Any]:
+    fact = make_fact(kpi_id, year, 1, value, unit, source_table, source_url, source_note)
+    fact["PeriodEnd"] = date(year, 12, 31).isoformat()
+    fact["Month"] = None
+    fact["MonthName"] = "Annual"
+    return fact
+
+
+def extract_gastat_operating_surplus(
+    content: bytes,
+    source_url: str = GASTAT_KPI25_API_URL,
+) -> list[dict[str, Any]]:
+    try:
+        payload = json.loads(content)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("GASTAT operating-surplus response is not valid JSON.") from error
+    if not isinstance(payload, dict):
+        raise ValueError("GASTAT operating-surplus response must be a JSON object.")
+    rows = payload.get("value")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("GASTAT operating-surplus response contains no observations.")
+
+    facts: list[dict[str, Any]] = []
+    seen: set[tuple[int, str, str]] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("GASTAT operating-surplus response contains an invalid observation.")
+        year = row.get("YEAR_TIME")
+        activity_code = row.get("ECONOMIC_ACTIVITIES_CODE")
+        activity_en = row.get("ECONOMIC_ACTIVITIES_ENGL")
+        activity_ar = row.get("ECONOMIC_ACTIVITIES_ARAB")
+        size_code = row.get("EMPLOYEES_CLASS_SIZE_CODE")
+        size_en = row.get("EMPLOYEES_CLASS_SIZE_ENGL")
+        size_ar = row.get("EMPLOYEES_CLASS_SIZE_ARAB")
+        value = row.get("OPERATING_SURPLUS_OBSV")
+        if isinstance(year, bool) or not isinstance(year, int) or not 1900 <= year <= 2200:
+            raise ValueError(f"GASTAT operating-surplus response has an invalid year: {year!r}.")
+        if not all(isinstance(item, str) and item.strip() for item in (
+            activity_code, activity_en, activity_ar, size_code, size_en, size_ar
+        )):
+            raise ValueError(f"GASTAT operating-surplus response has invalid dimensions for {year}.")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(
+                f"GASTAT operating-surplus response has an invalid value for {year}, "
+                f"activity {activity_code!r}, size {size_code!r}."
+            )
+        key = (year, activity_code, size_code)
+        if key in seen:
+            raise ValueError(
+                f"GASTAT operating-surplus response repeats {year}, "
+                f"activity {activity_code!r}, size {size_code!r}."
+            )
+        seen.add(key)
+        fact = make_annual_fact(
+            "KPI_25",
+            year,
+            float(value),
+            "GASTAT source units (scale not specified)",
+            "GASTAT Annual Operating Surplus by Economic Activity and Establishment Size",
+            source_url,
+            GASTAT_KPI25_NOTE,
+        )
+        fact.update({
+            "EconomicActivityCode": activity_code.strip(),
+            "EconomicActivityNameEnglish": activity_en.strip(),
+            "EconomicActivityNameArabic": activity_ar.strip(),
+            "EmployeeSizeClassCode": size_code.strip(),
+            "EmployeeSizeClassEnglish": size_en.strip(),
+            "EmployeeSizeClassArabic": size_ar.strip(),
+        })
+        facts.append(fact)
+    return sorted(
+        facts,
+        key=lambda fact: (
+            fact["Year"],
+            fact["EconomicActivityCode"],
+            fact["EmployeeSizeClassCode"],
+        ),
+    )
+
+
+def extract_gastat_operating_surplus_report(
+    content: bytes,
+    source_url: str = GASTAT_KPI25_REPORT_URL,
+) -> list[dict[str, Any]]:
+    try:
+        workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+    except (BadZipFile, OSError, ValueError) as error:
+        raise ValueError("GASTAT operating-surplus publication is not a valid Excel workbook.") from error
+    try:
+        if "1" not in workbook.sheetnames:
+            raise ValueError("GASTAT operating-surplus publication is missing its summary sheet.")
+        rows = list(workbook["1"].iter_rows(values_only=True))
+    finally:
+        workbook.close()
+
+    title = " ".join(
+        str(value)
+        for row in rows
+        for value in row
+        if isinstance(value, str)
+    )
+    year_match = re.search(r"Structural Business Statistics\s+(20\d{2})", title, re.IGNORECASE)
+    if not year_match:
+        raise ValueError("GASTAT operating-surplus publication has no identifiable reference year.")
+    year = int(year_match.group(1))
+
+    total_rows = [
+        row for row in rows
+        if len(row) > 4 and str(row[4]).strip().casefold() == "total operating surplus"
+    ]
+    if len(total_rows) != 1:
+        raise ValueError("GASTAT operating-surplus publication must contain one total summary value.")
+    value = total_rows[0][2]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        raise ValueError("GASTAT operating-surplus publication has an invalid total value.")
+    if not any(
+        isinstance(cell, str) and "thousands of riyals" in cell.casefold()
+        for row in rows
+        for cell in row
+    ):
+        raise ValueError("GASTAT operating-surplus publication does not identify its unit.")
+
+    annual_change = total_rows[0][3]
+    change_note = (
+        f" Reported annual change: {float(annual_change) * 100:.2f}%."
+        if isinstance(annual_change, (int, float)) and not isinstance(annual_change, bool)
+        and math.isfinite(float(annual_change))
+        else ""
+    )
+    fact = make_annual_fact(
+        "KPI_25",
+        year,
+        float(value),
+        "thousand SR",
+        f"GASTAT Structural Business Statistics {year} - Total Operating Surplus",
+        source_url,
+        "Overall national total from the Statistical Indicators Summary; the publication reports financial "
+        f"indicators in thousands of Saudi riyals.{change_note}",
+    )
+    return [fact]
 
 
 def extract_datasaudi_pmi(content: bytes) -> list[dict[str, Any]]:
@@ -2331,6 +2528,16 @@ class MartService:
             errors["KPI_21"] = str(error)
 
         try:
+            operating_surplus = extract_gastat_operating_surplus(fetch(GASTAT_KPI25_API_URL))
+            operating_surplus.extend(
+                extract_gastat_operating_surplus_report(fetch(GASTAT_KPI25_REPORT_URL))
+            )
+            extracted["KPI_25"] = operating_surplus
+            notes["KPI_25"] = GASTAT_KPI25_NOTE
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            errors["KPI_25"] = str(error)
+
+        try:
             bulletin_url = latest_sama_bulletin_url(download_bytes(SAMA_KPI06_SOURCE_PAGE))
             extracted["KPI_06"] = extract_sama_private_imports(fetch(bulletin_url), bulletin_url)
             notes["KPI_06"] = KPI06_NOTE
@@ -2339,7 +2546,8 @@ class MartService:
 
         replace_ids = {
             "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
-            "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21"
+            "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
+            "KPI_25",
         }
         successful = {
             kpi_id: rows for kpi_id, rows in extracted.items()
@@ -2379,6 +2587,10 @@ class MartService:
                 self._data["sources"].setdefault("KPI_13", {"KPI_ID": "KPI_13"})["ExtractedDataURL"] = permits_url
             if "KPI_21" in successful:
                 self._data["sources"].setdefault("KPI_21", {"KPI_ID": "KPI_21"})["ExtractedDataURL"] = bci_url
+            if "KPI_25" in successful:
+                self._data["sources"].setdefault("KPI_25", {"KPI_ID": "KPI_25"})[
+                    "ExtractedDataURL"
+                ] = GASTAT_KPI25_API_URL
             if "KPI_06" in successful:
                 self._data["sources"].setdefault("KPI_06", {"KPI_ID": "KPI_06"})["ExtractedDataURL"] = bulletin_url
             for kpi_id in (
@@ -2390,6 +2602,7 @@ class MartService:
                 "KPI_16",
                 "KPI_16_1",
                 "KPI_21",
+                "KPI_25",
             ):
                 if kpi_id in successful:
                     periods = sorted(
@@ -2419,6 +2632,11 @@ class MartService:
                     )
                 if kpi_id == "KPI_21" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"GASTAT BCI workbook: {bci_url}"
+                if kpi_id == "KPI_25" and kpi_id in successful:
+                    item["API_or_DataRoute"] = (
+                        f"GASTAT annual operating-surplus API: {GASTAT_KPI25_API_URL}; "
+                        f"2025 total from: {GASTAT_KPI25_REPORT_URL}"
+                    )
                 if kpi_id == "KPI_13" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"GASTAT STS workbook: {permits_url}"
                 if kpi_id == "KPI_10":
@@ -2546,7 +2764,8 @@ class MartService:
                     "sourceAccessStatus": source.get("ExtractionStatus"),
                     "liveExtractionConfigured": kpi_id in {
                         "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
-                        "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21"
+                        "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
+                        "KPI_25"
                     },
                 }
             )
@@ -2570,6 +2789,8 @@ class MartService:
                 "quarterly capital-expenditure series for KPI 16 and the separate quarterly MOF "
                 "budget-performance reports for KPI 16.1. KPI 15 updates recent final daily closes from the "
                 "Saudi Exchange Historical Reports page and merges them into its retained daily history. "
+                "KPI 25 uses GASTAT's annual operating-surplus API and the national total from the 2025 "
+                "Structural Business Statistics publication. "
                 "KPI 14 live refresh is paused by request; its existing observations remain available. "
                 "Other KPIs need verified provider-specific connectors."
             ),

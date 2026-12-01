@@ -26,6 +26,9 @@ from kpi_dashboard import (
     DATASAUDI_CAPEX_PAGE,
     DATASAUDI_CAPEX_URL,
     GASTAT_BCI_SOURCE_PAGE,
+    GASTAT_KPI25_API_URL,
+    GASTAT_KPI25_REPORT_URL,
+    GASTAT_KPI25_SOURCE_PAGE,
     MOF_BUDGET_PERFORMANCE_PAGE,
     MOF_CAPEX_REPORT_PAGES,
     PUBLISHED_KPI_URL,
@@ -38,6 +41,8 @@ from kpi_dashboard import (
     ITR_WORKBOOK_URL,
     apply_configured_source_metadata,
     extract_business_confidence,
+    extract_gastat_operating_surplus,
+    extract_gastat_operating_surplus_report,
     extract_datasaudi_capex,
     extract_mof_quarterly_capex,
     mof_quarterly_capex_report_urls,
@@ -525,6 +530,160 @@ class GastatBusinessConfidenceTests(unittest.TestCase):
         self.assertEqual(sources["KPI_21"]["ExtractedDataURL"], "https://example/bci.xlsx")
 
 
+class GastatOperatingSurplusTests(unittest.TestCase):
+    def test_extracts_annual_api_facts_with_lowest_level_dimensions(self) -> None:
+        payload = {
+            "value": [
+                {
+                    "ECONOMIC_ACTIVITIES_CODE": "G",
+                    "ECONOMIC_ACTIVITIES_ENGL": "Wholesale and retail trade",
+                    "ECONOMIC_ACTIVITIES_ARAB": "تجارة الجملة والتجزئة",
+                    "EMPLOYEES_CLASS_SIZE_CODE": "2",
+                    "EMPLOYEES_CLASS_SIZE_ENGL": "(5-19) emp",
+                    "EMPLOYEES_CLASS_SIZE_ARAB": "5 - 19 مشتغل",
+                    "YEAR_TIME": 2017,
+                    "OPERATING_SURPLUS_OBSV": 120.5,
+                }
+            ]
+        }
+        facts = extract_gastat_operating_surplus(json.dumps(payload).encode("utf-8"))
+
+        self.assertEqual(len(facts), 1)
+        fact = facts[0]
+        self.assertEqual((fact["KPI_ID"], fact["Year"], fact["MonthName"]), ("KPI_25", 2017, "Annual"))
+        self.assertEqual((fact["PeriodStart"], fact["PeriodEnd"]), ("2017-01-01", "2017-12-31"))
+        self.assertEqual(fact["EconomicActivityCode"], "G")
+        self.assertEqual(fact["EmployeeSizeClassCode"], "2")
+        self.assertEqual(fact["Unit"], "GASTAT source units (scale not specified)")
+
+    def test_extracts_2025_total_and_published_unit_from_report(self) -> None:
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "1"
+        sheet["B5"] = "Statistical Indicators Summary for Structural Business Statistics 2025"
+        sheet["C14"] = 2542193135.010106
+        sheet["D14"] = -0.0006003628493234669
+        sheet["E14"] = "Total Operating Surplus"
+        sheet["E18"] = "Financial indicators are presented in thousands of Riyals"
+        content = BytesIO()
+        workbook.save(content)
+
+        facts = extract_gastat_operating_surplus_report(content.getvalue())
+
+        self.assertEqual(len(facts), 1)
+        fact = facts[0]
+        self.assertEqual(
+            (fact["Year"], fact["Value"], fact["Unit"]),
+            (2025, 2542193135.010106, "thousand SR"),
+        )
+        self.assertEqual(fact["PeriodEnd"], "2025-12-31")
+        self.assertIn("annual change: -0.06%", fact["SourceNote"])
+
+    def test_rejects_report_without_a_confirmed_unit(self) -> None:
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "1"
+        sheet["B5"] = "Structural Business Statistics 2025"
+        sheet["C14"] = 10
+        sheet["E14"] = "Total Operating Surplus"
+        content = BytesIO()
+        workbook.save(content)
+
+        with self.assertRaisesRegex(ValueError, "does not identify its unit"):
+            extract_gastat_operating_surplus_report(content.getvalue())
+
+    def test_metadata_registers_api_and_publication_sources(self) -> None:
+        catalog = [{"KPI_ID": "KPI_25"}]
+        sources = {}
+
+        apply_configured_source_metadata(catalog, sources)
+
+        self.assertEqual(catalog[0]["Source"], "General Authority for Statistics (GASTAT)")
+        self.assertEqual(catalog[0]["SourceURL"], GASTAT_KPI25_SOURCE_PAGE)
+        self.assertEqual(catalog[0]["Frequency_or_TimeFrame"], "Yearly")
+        self.assertIn(GASTAT_KPI25_API_URL, catalog[0]["API_or_DataRoute"])
+        self.assertEqual(
+            catalog[0]["ExtractionStatus"],
+            "Live API and publication extraction configured",
+        )
+        self.assertEqual(sources["KPI_25"]["ExtractedDataURL"], GASTAT_KPI25_API_URL)
+
+    def test_dashboard_and_excel_export_include_2025_total(self) -> None:
+        data = workbook_data(WORKBOOK_PATH)
+        facts = [fact for fact in data["facts"] if fact["KPI_ID"] == "KPI_25"]
+        report_fact = next(fact for fact in facts if fact["Year"] == 2025)
+        self.assertEqual(len(facts), 1001)
+        self.assertEqual(report_fact["Value"], 2542193135.010106)
+        self.assertEqual(report_fact["Unit"], "thousand SR")
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_25")
+        self.assertEqual(status["frequency"], "Yearly")
+        self.assertEqual(status["observationCount"], 1001)
+        self.assertEqual(status["latestObservation"], "2025-12-31")
+
+        exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
+        try:
+            sheet = exported["KPI_25_Operating_Surplus"]
+            headers = [cell.value for cell in sheet[1]]
+            self.assertIn("EconomicActivityCode", headers)
+            self.assertIn("EmployeeSizeClassCode", headers)
+            self.assertEqual(sheet.max_row, len(facts) + 1)
+        finally:
+            exported.close()
+
+    def test_live_refresh_combines_api_facts_and_2025_report_total(self) -> None:
+        api_payload = {
+            "value": [
+                {
+                    "ECONOMIC_ACTIVITIES_CODE": "G",
+                    "ECONOMIC_ACTIVITIES_ENGL": "Wholesale and retail trade",
+                    "ECONOMIC_ACTIVITIES_ARAB": "تجارة الجملة والتجزئة",
+                    "EMPLOYEES_CLASS_SIZE_CODE": "2",
+                    "EMPLOYEES_CLASS_SIZE_ENGL": "(5-19) emp",
+                    "EMPLOYEES_CLASS_SIZE_ARAB": "5 - 19 مشتغل",
+                    "YEAR_TIME": 2017,
+                    "OPERATING_SURPLUS_OBSV": 120.5,
+                }
+            ]
+        }
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "1"
+        sheet["B5"] = "Statistical Indicators Summary for Structural Business Statistics 2025"
+        sheet["C14"] = 2542193135.010106
+        sheet["E14"] = "Total Operating Surplus"
+        sheet["E18"] = "Financial indicators are presented in thousands of Riyals"
+        report_bytes = BytesIO()
+        workbook.save(report_bytes)
+        responses = {
+            GASTAT_KPI25_API_URL: json.dumps(api_payload).encode("utf-8"),
+            GASTAT_KPI25_REPORT_URL: report_bytes.getvalue(),
+        }
+
+        def fake_download(url: str) -> bytes:
+            if url not in responses:
+                raise OSError("External source skipped in this focused refresh test.")
+            return responses[url]
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        with (
+            patch("kpi_dashboard.download_bytes", side_effect=fake_download),
+            patch("kpi_dashboard.post_json", side_effect=OSError("External source skipped.")),
+        ):
+            service._extract_live_sources("2026-12-01T10:00:00+03:00")
+
+        facts = service.facts_for("KPI_25")
+        self.assertEqual({fact["Year"] for fact in facts}, {2017, 2025})
+        self.assertEqual(
+            next(fact for fact in facts if fact["Year"] == 2025)["Value"],
+            2542193135.010106,
+        )
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_25")
+        self.assertEqual(status["refreshStatus"], "green")
+        self.assertEqual(status["latestObservation"], "2025-12-31")
+
+
 class GastatStsFileTests(unittest.TestCase):
     def test_source_metadata_uses_listing_page_and_retains_latest_file(self) -> None:
         catalog = [{"KPI_ID": "KPI_13"}]
@@ -992,7 +1151,7 @@ class MOFCapexTests(unittest.TestCase):
         source_workbook = load_workbook(WORKBOOK_PATH, data_only=True)
         self.assertEqual(
             source_workbook["Fact_All"].tables["T_FactAll"].ref,
-            f"A1:T{source_workbook['Fact_All'].max_row}",
+            f"A1:Z{source_workbook['Fact_All'].max_row}",
         )
         self.assertEqual(source_workbook["16_1_KPI"].max_row, 20)
         source_workbook.close()
