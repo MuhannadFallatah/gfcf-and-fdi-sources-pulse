@@ -1172,9 +1172,9 @@ class DailyArchiveTests(unittest.TestCase):
                 {"KPI_ID": "KPI_02", "Value": 20},
             ]
             responses = {
-                "https://muhannadfallatah.github.io/saudi-kpi-dashboard/data/status.json":
+                "https://muhannadfallatah.github.io/gfcf-and-fdi-sources-pulse/data/status.json":
                     json.dumps(published_status).encode("utf-8"),
-                "https://muhannadfallatah.github.io/saudi-kpi-dashboard/data/facts.json":
+                "https://muhannadfallatah.github.io/gfcf-and-fdi-sources-pulse/data/facts.json":
                     json.dumps({"count": len(published_facts), "data": published_facts}).encode("utf-8"),
             }
             status, facts = load_pre_refresh_snapshot(
@@ -1187,6 +1187,32 @@ class DailyArchiveTests(unittest.TestCase):
             self.assertEqual([kpi["id"] for kpi in status["kpis"]], ["KPI_17", "KPI_18"])
             self.assertTrue(status["kpis"][1]["historicalHistoryComplete"])
             self.assertEqual([fact["KPI_ID"] for fact in facts], ["KPI_17", "KPI_18"])
+
+    def test_falls_back_to_newest_daily_archive_before_stale_local_data(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            docs = Path(directory)
+            data_dir = docs / "data"
+            data_dir.mkdir()
+            (data_dir / "status.json").write_text(json.dumps({"kpis": [{"id": "KPI_17"}]}), encoding="utf-8")
+            (data_dir / "facts.json").write_text(
+                json.dumps({"count": 1, "data": [{"KPI_ID": "KPI_17", "Value": 1}]}), encoding="utf-8"
+            )
+            for stamp, value in (("2026-12-01T10:00:00+03:00", 5), ("2026-12-02T10:00:00+03:00", 9)):
+                archive_daily_snapshot(
+                    docs / "archive",
+                    {"kpis": [{"id": "KPI_15"}]},
+                    [{"KPI_ID": "KPI_15", "Value": value}],
+                    stamp,
+                )
+
+            def unavailable(_url: str) -> bytes:
+                raise OSError("site unavailable")
+
+            with self.assertWarns(RuntimeWarning):
+                status, facts = load_pre_refresh_snapshot(data_dir, {}, [], fetch=unavailable)
+
+        self.assertEqual([kpi["id"] for kpi in status["kpis"]], ["KPI_15"])
+        self.assertEqual(facts, [{"KPI_ID": "KPI_15", "Value": 9}])
 
     def test_falls_back_to_local_data_when_site_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

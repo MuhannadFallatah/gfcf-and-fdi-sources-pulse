@@ -15,7 +15,7 @@ repository.
 
 ## Deployment
 
-1. Create a **private** GitHub repository named `saudi-kpi-dashboard`.
+1. Create a **private** GitHub repository named `gfcf-and-fdi-sources-pulse`.
 2. Upload the contents of this folder to the repository's `main` branch.
 3. In repository **Settings → Pages**, set the build/deployment source to
    **GitHub Actions**.

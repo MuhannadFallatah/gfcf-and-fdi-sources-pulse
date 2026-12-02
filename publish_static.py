@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parent
 DOCS = ROOT / "docs"
 DATA = DOCS / "data"
 REFRESH_MINUTES = max(1, int(os.environ.get("KPI_REFRESH_MINUTES", "1440")))
-PUBLISHED_STATUS_URL = "https://muhannadfallatah.github.io/saudi-kpi-dashboard/data/status.json"
-PUBLISHED_FACTS_URL = "https://muhannadfallatah.github.io/saudi-kpi-dashboard/data/facts.json"
+PUBLISHED_STATUS_URL = "https://muhannadfallatah.github.io/gfcf-and-fdi-sources-pulse/data/status.json"
+PUBLISHED_FACTS_URL = "https://muhannadfallatah.github.io/gfcf-and-fdi-sources-pulse/data/facts.json"
 LEGACY_KPI_IDS = {"KPI_01": "KPI_17", "KPI_02": "KPI_18"}
 LIVE_EXTRACTION_LABEL = "Live extraction succeeded"
 
@@ -304,6 +304,16 @@ def load_pre_refresh_snapshot(
             f"Could not load the current published dataset for pre-refresh archiving: {error}",
             RuntimeWarning,
         )
+
+    archive_dir = data_dir.parent / "archive"
+    archive_index = archive_dir / "index.json"
+    if archive_index.exists():
+        snapshots = json.loads(archive_index.read_text(encoding="utf-8")).get("snapshots")
+        if isinstance(snapshots, list) and snapshots:
+            with gzip.open(archive_dir / snapshots[0]["url"], "rt", encoding="utf-8") as archived_file:
+                archived = json.load(archived_file)
+            if isinstance(archived.get("status"), dict) and isinstance(archived.get("facts"), list):
+                return renumber_kpi_payload(archived["status"], archived["facts"])
 
     status_path = data_dir / "status.json"
     facts_path = data_dir / "facts.json"

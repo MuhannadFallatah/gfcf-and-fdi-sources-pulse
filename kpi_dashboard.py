@@ -176,7 +176,7 @@ MOF_CAPEX_NOTE = (
 )
 INVESTING_CDS_URL = "https://www.investing.com/rates-bonds/saudi-arabia-cds-5-year-usd-historical-data"
 INVESTING_CDS_PAGE = "https://www.investing.com/rates-bonds/saudi-arabia-cds-5-year-usd"
-PUBLISHED_KPI_URL = "https://muhannadfallatah.github.io/saudi-kpi-dashboard/data/kpi/{kpi_id}.json"
+PUBLISHED_KPI_URL = "https://muhannadfallatah.github.io/gfcf-and-fdi-sources-pulse/data/kpi/{kpi_id}.json"
 DATASAUDI_PMI_URL = (
     "https://api.datasaudi.sa/tesseract/data.jsonrecords"
     "?cube=pmi&drilldowns=Month&measures=Purchasing+Manager+Index"
