@@ -70,6 +70,8 @@ from kpi_dashboard import (
     extract_sama_private_imports,
     extract_sama_sme_credit_facilities,
     extract_gastat_fdi,
+    extract_datasaudi_bank_lending,
+    DATASAUDI_PRIVATE_LENDING_URL,
     extract_gastat_gfcf,
     GASTAT_GFCF_INDEX,
     GASTAT_GFCF_REPORT_URL,
@@ -753,6 +755,96 @@ class GastatGfcfTests(unittest.TestCase):
         exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
         try:
             self.assertEqual(exported["KPI_02_GFCF_Actual"].max_row, 67)
+        finally:
+            exported.close()
+
+
+class DataSaudiBankLendingTests(unittest.TestCase):
+    @staticmethod
+    def _content(months=(("2026-09", 100.0, 10.0, 5.0), ("2026-10", 110.0, 12.0, 8.0)), total_error=0.0) -> bytes:
+        data = []
+        for month, loans, bills, securities in months:
+            for name, value in (
+                ("Loans, Advances & Overdrafts", loans), ("Investments in Private Securities", securities),
+                ("Bills Discounted", bills), ("Grand Total", loans + bills + securities + total_error),
+            ):
+                data.append({"Month ID": 1, "Month": month, "Lending Type ID": 1, "Lending Type": name, "Million SAR": value})
+        return json.dumps({
+            "columns": ["Month ID", "Month", "Lending Type ID", "Lending Type", "Million SAR"],
+            "data": data, "page": {"limit": 0, "offset": 0, "total": len(data)},
+        }).encode("utf-8")
+
+    def test_extracts_each_lending_type_per_month_with_the_total_last(self) -> None:
+        facts = extract_datasaudi_bank_lending(self._content())
+
+        self.assertEqual(len(facts), 8)
+        self.assertEqual({fact["KPI_ID"] for fact in facts}, {"KPI_27"})
+        self.assertEqual({fact["Unit"] for fact in facts}, {"SAR million"})
+        october = [fact for fact in facts if fact["PeriodStart"] == "2026-10-01"]
+        self.assertEqual(
+            [(fact["SourceTable"].split(" - ")[1].replace(" (DataSaudi/SAMA)", ""), fact["Value"]) for fact in october],
+            [("Loans, Advances & Overdrafts", 110.0), ("Bills Discounted", 12.0),
+             ("Investments in Private Securities", 8.0), ("Grand Total", 130.0)],
+        )
+        self.assertEqual((october[0]["Year"], october[0]["Month"]), (2026, 10))
+
+    def test_rejects_components_that_do_not_sum_to_the_total(self) -> None:
+        with self.assertRaisesRegex(ValueError, "do not sum to the grand total"):
+            extract_datasaudi_bank_lending(self._content(total_error=5.0))
+
+    def test_rejects_a_month_with_a_missing_lending_type(self) -> None:
+        payload = json.loads(self._content())
+        payload["data"] = [row for row in payload["data"] if row["Lending Type"] != "Bills Discounted"]
+        payload["page"]["total"] = len(payload["data"])
+        with self.assertRaisesRegex(ValueError, "missing Bills Discounted"):
+            extract_datasaudi_bank_lending(json.dumps(payload).encode("utf-8"))
+
+    def test_rejects_an_unexpected_type_and_an_incomplete_response(self) -> None:
+        payload = json.loads(self._content())
+        payload["data"][0]["Lending Type"] = "Mortgages"
+        with self.assertRaisesRegex(ValueError, "unexpected lending type"):
+            extract_datasaudi_bank_lending(json.dumps(payload).encode("utf-8"))
+        payload = json.loads(self._content())
+        payload["page"]["total"] += 1
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            extract_datasaudi_bank_lending(json.dumps(payload).encode("utf-8"))
+
+    def test_live_refresh_shares_one_download_between_kpi_4_and_kpi_27(self) -> None:
+        def fake_download(url: str) -> bytes:
+            if url != DATASAUDI_PRIVATE_LENDING_URL:
+                raise OSError("External source skipped in this focused refresh test.")
+            return self._content()
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        with (
+            patch("kpi_dashboard.download_bytes", side_effect=fake_download),
+            patch("kpi_dashboard.post_json", side_effect=OSError("External source skipped.")),
+        ):
+            service._extract_live_sources("2026-12-02T10:00:00+03:00")
+
+        self.assertEqual([f["Value"] for f in service.facts_for("KPI_04")], [115.0, 130.0])
+        self.assertEqual(len(service.facts_for("KPI_27")), 8)
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_27")
+        self.assertEqual(status["refreshStatus"], "green")
+        self.assertEqual(status["frequency"], "Monthly")
+        self.assertEqual(status["latestObservation"], "2026-10-31")
+        self.assertTrue(status["liveExtractionConfigured"])
+        self.assertEqual([v["value"] for v in status["latestValues"]], [110.0, 12.0, 8.0, 130.0])
+
+    def test_workbook_holds_the_monthly_history_from_1993(self) -> None:
+        facts = [fact for fact in workbook_data(WORKBOOK_PATH)["facts"] if fact["KPI_ID"] == "KPI_27"]
+        self.assertEqual(len(facts), 1624)
+        self.assertEqual(facts[0]["PeriodStart"], "1993-01-01")
+        total = [f for f in facts if f["SourceTable"].startswith("Banks' Claims on Private Sector - Grand Total")]
+        self.assertEqual((total[-1]["PeriodStart"], total[-1]["Value"]), ("2026-10-01", 3327831.0))
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_27")
+        self.assertEqual(status["observationCount"], 1624)
+        self.assertEqual(status["name"], "Bank lending to the private sector")
+        exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
+        try:
+            self.assertEqual(exported["KPI_27_Private_Bank_Lending"].max_row, 1625)
         finally:
             exported.close()
 

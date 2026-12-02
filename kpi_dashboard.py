@@ -211,6 +211,13 @@ DATASAUDI_PRIVATE_LENDING_URL = (
     "?cube=lending_private_sector&drilldowns=Lending+Type%2CMonth&measures=Million+SAR&locale=en"
 )
 DATASAUDI_PRIVATE_LENDING_PAGE = "https://datasaudi.sa/ar/#lending-to-the-private-sector"
+LENDING_COMPONENTS = ("Loans, Advances & Overdrafts", "Bills Discounted", "Investments in Private Securities")
+LENDING_TOTAL = "Grand Total"
+DATASAUDI_KPI27_NOTE = (
+    "Monthly bank lending to the private sector from DataSaudi's series sourced to Saudi Central Bank (SAMA): "
+    "loans, advances and overdrafts, bills discounted, investments in private securities, and their grand total, "
+    "in SAR million. The Grand Total is the same series KPI 4 reports; each month's components sum to it."
+)
 DATASAUDI_SAIBOR_URL = (
     "https://api.datasaudi.sa/tesseract/data.jsonrecords"
     "?cube=sama_interest_rates_month&drilldowns=Month"
@@ -295,6 +302,7 @@ KPI_NAMES_EN = {
     "KPI_21": "Business Confidence Index",
     "KPI_25": "Operating Surplus Value",
     "KPI_26": "Credit Facilities to SMEs (% share)",
+    "KPI_27": "Bank lending to the private sector",
 }
 KPI_SHEET_SLUGS = {
     "KPI_01": "FDI_Actual",
@@ -319,6 +327,7 @@ KPI_SHEET_SLUGS = {
     "KPI_21": "Business_Confidence",
     "KPI_25": "Operating_Surplus",
     "KPI_26": "SME_Credit_Facilities",
+    "KPI_27": "Private_Bank_Lending",
 }
 MONTHS = {
     name.lower(): number
@@ -1419,6 +1428,58 @@ def extract_datasaudi_private_lending(content: bytes) -> list[dict[str, Any]]:
     if not rows_by_period:
         raise ValueError("DataSaudi private lending response contains no Grand Total observations.")
     return [rows_by_period[period] for period in sorted(rows_by_period)]
+
+
+def extract_datasaudi_bank_lending(content: bytes) -> list[dict[str, Any]]:
+    try:
+        payload = json.loads(content)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("DataSaudi bank lending response is not valid JSON.") from error
+    if not isinstance(payload, dict):
+        raise ValueError("DataSaudi bank lending response must be a JSON object.")
+    columns = payload.get("columns")
+    data = payload.get("data")
+    page = payload.get("page")
+    total = page.get("total") if isinstance(page, dict) else None
+    if not isinstance(columns, list) or not {"Month", "Lending Type", "Million SAR"}.issubset(columns):
+        raise ValueError("DataSaudi bank lending response is missing expected data columns.")
+    if not isinstance(data, list) or not data:
+        raise ValueError("DataSaudi bank lending response contains no monthly observations.")
+    if not isinstance(total, int) or total != len(data):
+        raise ValueError("DataSaudi bank lending response is incomplete or has an invalid total.")
+
+    order = (*LENDING_COMPONENTS, LENDING_TOTAL)
+    by_month: dict[str, dict[str, float]] = {}
+    for item in data:
+        if not isinstance(item, dict):
+            raise ValueError("DataSaudi bank lending response contains an invalid observation.")
+        period, lending_type, value = item.get("Month"), item.get("Lending Type"), item.get("Million SAR")
+        if not isinstance(period, str) or not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period):
+            raise ValueError(f"DataSaudi bank lending response has an invalid month: {period!r}.")
+        if lending_type not in order:
+            raise ValueError(f"DataSaudi bank lending response has an unexpected lending type: {lending_type!r}.")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            raise ValueError(f"DataSaudi bank lending response has an invalid {lending_type} value for {period}.")
+        if lending_type in by_month.setdefault(period, {}):
+            raise ValueError(f"DataSaudi bank lending response repeats {lending_type} for {period}.")
+        by_month[period][lending_type] = float(value)
+
+    facts: list[dict[str, Any]] = []
+    for period in sorted(by_month):
+        values = by_month[period]
+        missing = [name for name in order if name not in values]
+        if missing:
+            raise ValueError(f"DataSaudi bank lending for {period} is missing {', '.join(missing)}.")
+        if abs(sum(values[name] for name in LENDING_COMPONENTS) - values[LENDING_TOTAL]) > 1:
+            raise ValueError(f"DataSaudi bank lending components for {period} do not sum to the grand total.")
+        year, month = (int(part) for part in period.split("-"))
+        for name in order:
+            facts.append(make_fact(
+                "KPI_27", year, month, values[name], "SAR million",
+                f"Banks' Claims on Private Sector - {name} (DataSaudi/SAMA)",
+                DATASAUDI_PRIVATE_LENDING_PAGE, DATASAUDI_KPI27_NOTE,
+            ))
+    return facts
 
 
 def extract_datasaudi_saibor(content: bytes) -> list[dict[str, Any]]:
@@ -2607,15 +2668,24 @@ class MartService:
             errors["KPI_17"] = str(error)
 
         try:
-            extracted["KPI_04"] = extract_datasaudi_private_lending(
-                fetch(DATASAUDI_PRIVATE_LENDING_URL)
-            )
-            notes["KPI_04"] = (
-                "Extracted DataSaudi's monthly Grand Total for banks' claims on the private sector, "
-                "sourced to SAMA; unit is SAR million."
-            )
+            lending_content = fetch(DATASAUDI_PRIVATE_LENDING_URL)
         except (OSError, ValueError, KeyError, IndexError) as error:
             errors["KPI_04"] = str(error)
+            errors["KPI_27"] = str(error)
+        else:
+            try:
+                extracted["KPI_04"] = extract_datasaudi_private_lending(lending_content)
+                notes["KPI_04"] = (
+                    "Extracted DataSaudi's monthly Grand Total for banks' claims on the private sector, "
+                    "sourced to SAMA; unit is SAR million."
+                )
+            except (OSError, ValueError, KeyError, IndexError) as error:
+                errors["KPI_04"] = str(error)
+            try:
+                extracted["KPI_27"] = extract_datasaudi_bank_lending(lending_content)
+                notes["KPI_27"] = DATASAUDI_KPI27_NOTE
+            except (OSError, ValueError, KeyError, IndexError) as error:
+                errors["KPI_27"] = str(error)
 
         try:
             extracted["KPI_09"] = extract_datasaudi_saibor(fetch(DATASAUDI_SAIBOR_URL))
@@ -2862,7 +2932,7 @@ class MartService:
         replace_ids = {
             "KPI_01", "KPI_02", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
             "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
-            "KPI_25", "KPI_26",
+            "KPI_25", "KPI_26", "KPI_27",
         }
         successful = {
             kpi_id: rows for kpi_id, rows in extracted.items()
@@ -3090,7 +3160,7 @@ class MartService:
                     "liveExtractionConfigured": kpi_id in {
                         "KPI_01", "KPI_02", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
                         "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
-                        "KPI_25", "KPI_26"
+                        "KPI_25", "KPI_26", "KPI_27"
                     },
                 }
             )
@@ -3116,6 +3186,7 @@ class MartService:
                 "Saudi Exchange Historical Reports page and merges them into its retained daily history. "
                 "KPI 25 uses GASTAT's annual operating-surplus API and the national total from the 2025 "
                 "Structural Business Statistics publication. "
+                "KPI 27 reads DataSaudi's monthly bank-lending series (loans, bills discounted, private securities and total). "
                 "KPI 2 reads quarterly Gross Fixed Capital Formation from the GASTAT national-accounts database report. "
                 "KPI 1 reads quarterly foreign direct investment inflows, outflows and net flows from the newest "
                 "GASTAT quarterly FDI workbook. "

@@ -1,7 +1,7 @@
-# GFCF and FDI Sources - Pulse — GitHub Pages
+# GFCF and FDI Sources - Pulse â€” GitHub Pages
 
-This repository template provides a static dashboard for 21 Saudi KPI groups
-and 22 data series, including the separate quarterly MOF series KPI 16.1,
+This repository template provides a static dashboard for 22 Saudi KPI groups
+and 23 data series, including the separate quarterly MOF series KPI 16.1,
 plus a scheduled GitHub Actions job that extracts available official GASTAT
 workbooks and rebuilds the Excel and JSON downloads.
 
@@ -17,9 +17,9 @@ repository.
 
 1. Create a **private** GitHub repository named `gfcf-and-fdi-sources-pulse`.
 2. Upload the contents of this folder to the repository's `main` branch.
-3. In repository **Settings → Pages**, set the build/deployment source to
+3. In repository **Settings â†’ Pages**, set the build/deployment source to
    **GitHub Actions**.
-4. Run **Actions → Refresh and publish Saudi KPI dashboard → Run workflow**.
+4. Run **Actions â†’ Refresh and publish Saudi KPI dashboard â†’ Run workflow**.
 5. The workflow refreshes daily at 12:30 UTC (15:30 Riyadh time), after the TASI market close. It can also be run manually from the Actions tab.
 
 The scheduled workflow publishes the report files and dashboard as a static
@@ -80,6 +80,12 @@ KPI 21 uses GASTAT's newest monthly
 It includes index values from Table 2 and rates of change from Table 3 as
 separate facts with distinct `SourceTable` labels; rate ratios are converted
 to percent. The combined observations are in the workbook's `21_KPI` sheet.
+KPI 27, Bank Lending to Private Sector, uses the same DataSaudi
+[banks' claims on the private sector](https://datasaudi.sa/ar/#lending-to-the-private-sector) monthly series as KPI 4
+(sourced to SAMA), downloaded once per refresh for both. It stores each month's loans, advances and overdrafts,
+bills discounted, investments in private securities and grand total (SAR million) as four fact rows (`SourceTable`
+identifies the measure) from January 1993; the Grand Total duplicates KPI 4, and the refresh rejects a month whose
+components do not sum to it.
 KPI 2, Gross Fixed Capital Formation (GFCF) [Actual], uses the GASTAT database report
 [GDP at current price by expenditure approach](https://database.stats.gov.sa/Build_Reports/main/home/build-report?reportData=262&fetchSavedSlice=true)
 (same Build Reports API as KPIs 5, 7 and 12). It stores the quarterly total Gross Fixed Capital Formation item in
@@ -91,18 +97,18 @@ discovered at each refresh. It stores actual quarterly inflows, outflows and net
 fact rows per quarter (`SourceTable` identifies the measure); the newest workbook starts in 2023, a single-starred
 quarter is flagged preliminary, and the refresh rejects a quarter whose net flows do not equal inflows less outflows.
 KPI 25 uses the GASTAT annual Operating Surplus Value API by economic activity
-and employee-size class for 2010–2017. API values remain unscaled because the
+and employee-size class for 2010â€“2017. API values remain unscaled because the
 source does not specify their unit or scale. The 2025 national total comes from
 the Structural Business Statistics 2025 summary and is reported in thousand
 Saudi riyals; all 1,001 facts are included in the workbook's `25_KPI` sheet.
 See the [GASTAT statistics page](https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038).
-KPI 26, Credit Facilities to SMEs (% Share) / حجم التسهيلات المقدمة للمنشآت الصغيرة والمتوسطة ومتناهية الصغر,
+KPI 26, Credit Facilities to SMEs (% Share) / Ø­Ø¬Ù… Ø§Ù„ØªØ³Ù‡ÙŠÙ„Ø§Øª Ø§Ù„Ù…Ù‚Ø¯Ù…Ø© Ù„Ù„Ù…Ù†Ø´Ø¢Øª Ø§Ù„ØµØºÙŠØ±Ø© ÙˆØ§Ù„Ù…ØªÙˆØ³Ø·Ø© ÙˆÙ…ØªÙ†Ø§Ù‡ÙŠØ© Ø§Ù„ØµØºØ±,
 uses Table 14 (sheet `14`) of the newest SAMA
 [Monthly Bulletin Statistics](https://www.sama.gov.sa/en-US/Statistics/Pages/MonthlyStatistics.aspx)
 workbook, discovered at each refresh and shared with KPI 6's download. The quarterly history starts in Q1 2018.
 The `Value` of each KPI 26 fact (`facts.json`, `KPI_26.json`, the `26_KPI` sheet) is the share of credit
 facilities to micro, small and medium enterprises in total credit facilities, stored as percent (SAMA's
-published ratio × 100); there is one fact per quarter. SAMA's Table 14 amounts (micro, small, medium and total, SAR million) are not stored. SAMA's note defines micro as 1-5 employees / 0-3 million revenue,
+published ratio Ã— 100); there is one fact per quarter. SAMA's Table 14 amounts (micro, small, medium and total, SAR million) are not stored. SAMA's note defines micro as 1-5 employees / 0-3 million revenue,
 small as 6-49 / 3-40 million, and medium as 50-249 / 40-200 million; revenue is the primary classification,
 with employee count used if new-enterprise revenue data are unavailable. The table includes on- and
 off-balance-sheet facilities. The refresh reads only the "Total Credit Facilities" block; it rejects a quarter whose
@@ -141,7 +147,7 @@ refresh. The exporter produces:
 - `docs/refresh-history/index.json` and one JSON log snapshot per workflow run
 - `docs/data/facts.json`
 - `docs/data/kpi/KPI_01.json`, `KPI_02.json`, `KPI_03.json` through `KPI_18.json`, plus `KPI_16_1.json`,
-  `KPI_21.json`, `KPI_25.json`, and `KPI_26.json`,
+  `KPI_21.json`, `KPI_25.json`, `KPI_26.json`, and `KPI_27.json`,
   and `docs/data/kpi/index.json`
 - `docs/data/Saudi_KPI_Extract.xlsx`
 - `docs/archive/index.json` and one `docs/archive/YYYY-MM-DD.json.gz` full snapshot per day
