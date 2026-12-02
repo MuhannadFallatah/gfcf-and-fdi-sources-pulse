@@ -1,7 +1,7 @@
 # Saudi KPI Data Monitor — GitHub Pages
 
-This repository template provides a static dashboard for 18 Saudi KPI groups
-and 19 data series, including the separate quarterly MOF series KPI 16.1,
+This repository template provides a static dashboard for 19 Saudi KPI groups
+and 20 data series, including the separate quarterly MOF series KPI 16.1,
 plus a scheduled GitHub Actions job that extracts available official GASTAT
 workbooks and rebuilds the Excel and JSON downloads.
 
@@ -86,6 +86,18 @@ source does not specify their unit or scale. The 2025 national total comes from
 the Structural Business Statistics 2025 summary and is reported in thousand
 Saudi riyals; all 1,001 facts are included in the workbook's `25_KPI` sheet.
 See the [GASTAT statistics page](https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038).
+KPI 26, Credit Facilities to SMEs (% Share) / حجم التسهيلات المقدمة للمنشآت الصغيرة والمتوسطة ومتناهية الصغر,
+uses Table 14 (sheet `14`) of the newest SAMA
+[Monthly Bulletin Statistics](https://www.sama.gov.sa/en-US/Statistics/Pages/MonthlyStatistics.aspx)
+workbook, discovered at each refresh and shared with KPI 6's download. The quarterly history starts in Q1 2018.
+The `Value` of each KPI 26 fact (`facts.json`, `KPI_26.json`, the `26_KPI` sheet) is the share of credit
+facilities to micro, small and medium enterprises in total credit facilities, stored as percent (SAMA's
+published ratio × 100); there is one fact per quarter. SAMA's Table 14 amounts (micro, small, medium and total, SAR million) are not stored. SAMA's note defines micro as 1-5 employees / 0-3 million revenue,
+small as 6-49 / 3-40 million, and medium as 50-249 / 40-200 million; revenue is the primary classification,
+with employee count used if new-enterprise revenue data are unavailable. The table includes on- and
+off-balance-sheet facilities. The refresh reads only the "Total Credit Facilities" block; it rejects a quarter whose
+components do not sum to the published total. SAMA's generated Statistical Report API link is not used because it
+is blocked for unattended requests.
 KPI 6 uses the newest SAMA
 [Monthly Statistical Bulletin](https://www.sama.gov.sa/ar-sa/statistics/pages/monthlystatistics.aspx)
 workbook discovered at each refresh: the monthly Grand Total of Table 20
@@ -119,7 +131,7 @@ refresh. The exporter produces:
 - `docs/refresh-history/index.json` and one JSON log snapshot per workflow run
 - `docs/data/facts.json`
 - `docs/data/kpi/KPI_03.json` through `KPI_18.json`, plus `KPI_16_1.json`,
-  `KPI_21.json`, and `KPI_25.json`,
+  `KPI_21.json`, `KPI_25.json`, and `KPI_26.json`,
   and `docs/data/kpi/index.json`
 - `docs/data/Saudi_KPI_Extract.xlsx`
 - `docs/archive/index.json` and one `docs/archive/YYYY-MM-DD.json.gz` full snapshot per day

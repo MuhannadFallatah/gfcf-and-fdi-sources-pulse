@@ -203,6 +203,17 @@ KPI06_NOTE = (
     "Monthly Grand Total from SAMA Monthly Statistical Bulletin Tables 20 and 21 (newest bulletin workbook "
     "discovered on the SAMA page at refresh). Table 22 (by exporting countries) has no monthly data and is not loaded."
 )
+SAMA_KPI26_SHEET = "14"
+SAMA_KPI26_BLOCK = "Total Credit Facilities"
+# Header labels of the five columns in the block; only the last one (the share) is published.
+SAMA_KPI26_COLUMNS = ("Micro", "Small", "Medium", "Total", "Percentage of Total")
+SAMA_KPI26_NOTE = (
+    "Quarterly share of credit facilities provided to micro, small and medium enterprises in total credit "
+    "facilities (percent), from SAMA Monthly Statistical Bulletin Table 14 (newest bulletin workbook discovered on "
+    "the SAMA page at refresh); the published ratio is converted to percent. Size classes follow the SME General "
+    "Authority: micro 1-5 employees or 0-3 million SAR revenue, small 6-49 or 3-40 million, medium 50-249 or "
+    "40-200 million; revenue is the primary classifier. Facilities include on- and off-balance-sheet amounts."
+)
 SAMA_POS_PAGE = "https://www.sama.gov.sa/en-US/Statistics/Indices/Pages/POS.aspx"
 YAMAMA_CEMENT_URL = "https://www.yamamacement.com/ar/Reports/FullReport"
 ARGAAM_CEMENT_REFERENCE_URL = "https://www.argaam.com/ar/financial-reports/cement-monthly-report/2026/66"
@@ -257,6 +268,7 @@ KPI_NAMES_EN = {
     "KPI_18": "Point-of-sale transactions (POS)",
     "KPI_21": "Business Confidence Index",
     "KPI_25": "Operating Surplus Value",
+    "KPI_26": "Credit Facilities to SMEs (% share)",
 }
 KPI_SHEET_SLUGS = {
     "KPI_03": "Cement_Sales",
@@ -278,6 +290,7 @@ KPI_SHEET_SLUGS = {
     "KPI_18": "POS_Transactions",
     "KPI_21": "Business_Confidence",
     "KPI_25": "Operating_Surplus",
+    "KPI_26": "SME_Credit_Facilities",
 }
 MONTHS = {
     name.lower(): number
@@ -460,6 +473,14 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             source_page_url = SAMA_KPI06_SOURCE_PAGE
             route = f"Newest SAMA monthly statistical bulletin workbook discovered from: {source_page_url}"
             note = KPI06_NOTE
+        elif kpi_id == "KPI_26":
+            url = (sources.get(kpi_id, {}).get("ExtractedDataURL") or SAMA_MONTHLY_STATS_PAGE)
+            source_page_url = SAMA_MONTHLY_STATS_PAGE
+            route = (
+                f"Newest SAMA monthly statistical bulletin workbook (sheet {SAMA_KPI26_SHEET}) "
+                f"discovered from: {source_page_url}"
+            )
+            note = SAMA_KPI26_NOTE
         elif kpi_id == "KPI_16":
             url = DATASAUDI_CAPEX_URL
             source_page_url = DATASAUDI_CAPEX_PAGE
@@ -550,6 +571,13 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "APIMatchStatus": "Verified official API and 2025 publication",
                 "ExtractionStatus": "Live API and publication extraction configured",
             })
+        if kpi_id == "KPI_26":
+            item.update({
+                "Source": "Saudi Central Bank (SAMA)",
+                "Frequency_or_TimeFrame": "Quarterly",
+                "APIMatchStatus": "Verified official monthly bulletin workbook (sheet 14)",
+                "ExtractionStatus": "Live workbook extraction configured",
+            })
         if kpi_id == "KPI_15":
             item.update({
                 "Source": "Saudi Exchange",
@@ -573,6 +601,7 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 else "Live quarterly report extraction configured" if kpi_id == "KPI_16_1"
                 else "Live workbook extraction configured" if kpi_id == "KPI_21"
                 else "Live API and publication extraction configured" if kpi_id == "KPI_25"
+                else "Live workbook extraction configured" if kpi_id == "KPI_26"
                 else "Live daily report extraction configured" if kpi_id == "KPI_15"
                 else "Refresh paused by request" if kpi_id == "KPI_14"
                 else "Extracted"
@@ -770,6 +799,83 @@ def extract_sama_private_imports(content: bytes, source_url: str) -> list[dict[s
     if not facts:
         raise ValueError("SAMA bulletin sheets 20 and 21 contain no monthly observations.")
     return facts
+
+
+def extract_sama_sme_credit_facilities(content: bytes, source_url: str) -> list[dict[str, Any]]:
+    try:
+        workbook = load_workbook(BytesIO(content), data_only=True, read_only=True)
+    except Exception as error:
+        raise ValueError(f"Unable to read SAMA monthly bulletin workbook: {error}") from error
+    try:
+        if SAMA_KPI26_SHEET not in workbook.sheetnames:
+            raise ValueError(f"SAMA bulletin workbook has no sheet {SAMA_KPI26_SHEET}.")
+        rows = list(workbook[SAMA_KPI26_SHEET].iter_rows(values_only=True))
+    finally:
+        workbook.close()
+
+    def label(cell: Any) -> str:
+        return re.sub(r"\s+", " ", cell).strip().lower() if isinstance(cell, str) else ""
+
+    def number(cell: Any) -> float | None:
+        return float(cell) if isinstance(cell, (int, float)) and not isinstance(cell, bool) else None
+
+    names = list(SAMA_KPI26_COLUMNS)
+    block = next(
+        (
+            index
+            for row in rows[:20]
+            for index, cell in enumerate(row)
+            if label(cell) == SAMA_KPI26_BLOCK.lower()
+        ),
+        None,
+    )
+    if block is None:
+        raise ValueError(f"SAMA bulletin sheet {SAMA_KPI26_SHEET} has no '{SAMA_KPI26_BLOCK}' block.")
+    expected = [name.lower() for name in names]
+    if not any(
+        [label(row[block + offset]) if block + offset < len(row) else "" for offset in range(len(names))] == expected
+        for row in rows[:20]
+    ):
+        raise ValueError(
+            f"SAMA bulletin sheet {SAMA_KPI26_SHEET} '{SAMA_KPI26_BLOCK}' columns are not "
+            f"{', '.join(names)}."
+        )
+
+    facts: list[dict[str, Any]] = []
+    seen: set[tuple[int, int]] = set()
+    for row in rows:
+        period = label(row[0]) if row else ""
+        if not re.fullmatch(r"q[1-4]", period):
+            continue
+        year = row[1] if len(row) > 1 else None
+        if isinstance(year, str) and year.strip().isdigit():
+            year = int(year)
+        if not isinstance(year, int) or isinstance(year, bool):
+            raise ValueError(f"SAMA SME credit-facility row {period.upper()} has no year.")
+        quarter = int(period[1])
+        cells = [row[block + offset] if block + offset < len(row) else None for offset in range(len(names))]
+        if all(cell is None or (isinstance(cell, str) and label(cell) in {"", "-"}) for cell in cells):
+            continue  # a quarter listed before SAMA publishes its values
+        values = [number(cell) for cell in cells]
+        if any(value is None for value in values):
+            raise ValueError(f"SAMA SME credit facilities for {year} Q{quarter} are incomplete.")
+        micro, small, medium, total, share = values
+        if abs(micro + small + medium - total) > 0.5:
+            raise ValueError(f"SAMA SME credit facilities for {year} Q{quarter} do not reconcile to the total.")
+        if not 0 <= share <= 1:
+            raise ValueError(f"SAMA SME credit-facility share for {year} Q{quarter} is not a ratio.")
+        if (year, quarter) in seen:
+            raise ValueError(f"SAMA SME credit facilities repeat {year} Q{quarter}.")
+        seen.add((year, quarter))
+        facts.append(make_quarter_fact(
+            "KPI_26", year, quarter, share * 100, "percent",
+            f"SAMA Monthly Bulletin Table 14 - {SAMA_KPI26_BLOCK} - {names[-1]}",
+            source_url,
+            SAMA_KPI26_NOTE,
+        ))
+    if not facts:
+        raise ValueError(f"SAMA bulletin sheet {SAMA_KPI26_SHEET} contains no quarterly observations.")
+    return sorted(facts, key=lambda fact: fact["PeriodStart"])
 
 
 def extract_gfcf_imports(payload: dict[str, Any], source_url: str) -> list[dict[str, Any]]:
@@ -2539,15 +2645,26 @@ class MartService:
 
         try:
             bulletin_url = latest_sama_bulletin_url(download_bytes(SAMA_KPI06_SOURCE_PAGE))
-            extracted["KPI_06"] = extract_sama_private_imports(fetch(bulletin_url), bulletin_url)
-            notes["KPI_06"] = KPI06_NOTE
+            bulletin_content = fetch(bulletin_url)
         except (OSError, ValueError, KeyError, IndexError) as error:
             errors["KPI_06"] = str(error)
+            errors["KPI_26"] = str(error)
+        else:
+            try:
+                extracted["KPI_06"] = extract_sama_private_imports(bulletin_content, bulletin_url)
+                notes["KPI_06"] = KPI06_NOTE
+            except (OSError, ValueError, KeyError, IndexError) as error:
+                errors["KPI_06"] = str(error)
+            try:
+                extracted["KPI_26"] = extract_sama_sme_credit_facilities(bulletin_content, bulletin_url)
+                notes["KPI_26"] = SAMA_KPI26_NOTE
+            except (OSError, ValueError, KeyError, IndexError) as error:
+                errors["KPI_26"] = str(error)
 
         replace_ids = {
             "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
             "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
-            "KPI_25",
+            "KPI_25", "KPI_26",
         }
         successful = {
             kpi_id: rows for kpi_id, rows in extracted.items()
@@ -2593,6 +2710,8 @@ class MartService:
                 ] = GASTAT_KPI25_API_URL
             if "KPI_06" in successful:
                 self._data["sources"].setdefault("KPI_06", {"KPI_ID": "KPI_06"})["ExtractedDataURL"] = bulletin_url
+            if "KPI_26" in successful:
+                self._data["sources"].setdefault("KPI_26", {"KPI_ID": "KPI_26"})["ExtractedDataURL"] = bulletin_url
             for kpi_id in (
                 *DATABASE_REPORT_URLS,
                 "KPI_06",
@@ -2603,6 +2722,7 @@ class MartService:
                 "KPI_16_1",
                 "KPI_21",
                 "KPI_25",
+                "KPI_26",
             ):
                 if kpi_id in successful:
                     periods = sorted(
@@ -2637,6 +2757,8 @@ class MartService:
                         f"GASTAT annual operating-surplus API: {GASTAT_KPI25_API_URL}; "
                         f"2025 total from: {GASTAT_KPI25_REPORT_URL}"
                     )
+                if kpi_id == "KPI_26" and kpi_id in successful:
+                    item["API_or_DataRoute"] = f"SAMA monthly statistical bulletin workbook (sheet {SAMA_KPI26_SHEET}): {bulletin_url}"
                 if kpi_id == "KPI_13" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"GASTAT STS workbook: {permits_url}"
                 if kpi_id == "KPI_10":
@@ -2765,7 +2887,7 @@ class MartService:
                     "liveExtractionConfigured": kpi_id in {
                         "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
                         "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
-                        "KPI_25"
+                        "KPI_25", "KPI_26"
                     },
                 }
             )
@@ -2791,6 +2913,8 @@ class MartService:
                 "Saudi Exchange Historical Reports page and merges them into its retained daily history. "
                 "KPI 25 uses GASTAT's annual operating-surplus API and the national total from the 2025 "
                 "Structural Business Statistics publication. "
+                "KPI 26 reads quarterly SME credit-facility measures from Table 14 of the newest SAMA "
+                "Monthly Statistical Bulletin workbook. "
                 "KPI 14 live refresh is paused by request; its existing observations remain available. "
                 "Other KPIs need verified provider-specific connectors."
             ),

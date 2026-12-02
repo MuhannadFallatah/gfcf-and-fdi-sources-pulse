@@ -67,9 +67,12 @@ from kpi_dashboard import (
     extract_yamama_cement,
     sama_pos_report_urls,
     extract_sama_private_imports,
+    extract_sama_sme_credit_facilities,
     latest_sama_bulletin_url,
     KPI06_SHEETS,
     KPI_NAMES_EN,
+    SAMA_KPI06_SOURCE_PAGE,
+    SAMA_MONTHLY_STATS_PAGE,
 )
 
 
@@ -361,6 +364,159 @@ class SamaPrivateImportsTests(unittest.TestCase):
             b'{"FileRef":"/ar-sa/Statistics/MonthlyStatistics/Monthly_Statistical_Bulletin_For_Sep_2026.xlsx"}'
         )
         self.assertTrue(latest_sama_bulletin_url(page).endswith("For_Sep_2026.xlsx"))
+
+
+class SamaSmeCreditFacilitiesTests(unittest.TestCase):
+    SOURCE_URL = "https://www.sama.gov.sa/en-US/Statistics/MonthlyStatistics/Monthly_Statistical_Bulletin_For_Oct_2026.xlsx"
+
+    @staticmethod
+    def _workbook(quarters=None) -> bytes:
+        quarters = quarters if quarters is not None else [
+            ("Q1", 2026, 89085.736802926156, 169743.04577677278, 230358.96208831811, 489187.74466801703, 0.11847814940668495),
+            ("Q2", 2026, 86759.553779772628, 172246.21401721536, 231793.30184844712, 490799.06964543514, 0.11675958205410776),
+        ]
+        workbook = Workbook()
+        workbook.remove(workbook.active)
+        sheet = workbook.create_sheet("14")
+        sheet.append(["Table 14: Credit Facilities Provided To Micro, Small And Medium Enterprises"])
+        sheet.append([None, None, "Credit Facilities Provided by Banks"] + [None] * 9 + ["Total Credit Facilities "])
+        sheet.append(["Period", None, "Micro", "Small", "Medium", "Total", "Percentage of Total"]
+                     + ["Micro", "Small", "Medium", "Total", "Percentage of Total"]
+                     + ["Micro", "Small", "Medium", "Total", "Percentage of Total"])
+        sheet.append([2025, None] + [1.0] * 15)
+        for quarter, year, micro, small, medium, total, share in quarters:
+            sheet.append([quarter, year, 1, 1, 1, 3, 0.5, 1, 1, 1, 3, 0.5, micro, small, medium, total, share])
+        buffer = BytesIO()
+        workbook.save(buffer)
+        return buffer.getvalue()
+
+    def test_extracts_only_the_quarterly_share_percent(self) -> None:
+        facts = extract_sama_sme_credit_facilities(self._workbook(), self.SOURCE_URL)
+
+        self.assertEqual(len(facts), 2)
+        self.assertEqual([fact["MonthName"] for fact in facts], ["Q1", "Q2"])
+        self.assertTrue(all(fact["KPI_ID"] == "KPI_26" for fact in facts))
+        self.assertEqual({fact["Unit"] for fact in facts}, {"percent"})
+        self.assertEqual(
+            {fact["SourceTable"] for fact in facts},
+            {"SAMA Monthly Bulletin Table 14 - Total Credit Facilities - Percentage of Total"},
+        )
+        self.assertAlmostEqual(facts[0]["Value"], 11.847814940668495)
+        self.assertAlmostEqual(facts[1]["Value"], 11.675958205410776)
+        self.assertEqual((facts[1]["PeriodStart"], facts[1]["PeriodEnd"]), ("2026-04-01", "2026-06-30"))
+        self.assertIsNone(facts[1]["Month"])
+
+    def test_skips_a_quarter_without_published_values(self) -> None:
+        quarters = [
+            ("Q1", 2026, 1, 2, 3, 6, 0.1),
+            ("Q2", 2026, None, None, None, None, None),
+        ]
+
+        facts = extract_sama_sme_credit_facilities(self._workbook(quarters), self.SOURCE_URL)
+
+        self.assertEqual({fact["MonthName"] for fact in facts}, {"Q1"})
+
+    def test_rejects_components_that_do_not_reconcile_to_the_total(self) -> None:
+        with self.assertRaisesRegex(ValueError, "do not reconcile"):
+            extract_sama_sme_credit_facilities(
+                self._workbook([("Q1", 2026, 1, 2, 3, 7, 0.1)]), self.SOURCE_URL
+            )
+
+    def test_rejects_a_workbook_without_sheet_14(self) -> None:
+        workbook = Workbook()
+        workbook.active.title = "13"
+        content = BytesIO()
+        workbook.save(content)
+
+        with self.assertRaisesRegex(ValueError, "no sheet 14"):
+            extract_sama_sme_credit_facilities(content.getvalue(), self.SOURCE_URL)
+
+    def test_metadata_registers_the_monthly_bulletin_source(self) -> None:
+        catalog = [{"KPI_ID": "KPI_26"}]
+        sources = {"KPI_26": {"ExtractedDataURL": self.SOURCE_URL}}
+
+        apply_configured_source_metadata(catalog, sources)
+
+        self.assertEqual(catalog[0]["Source"], "Saudi Central Bank (SAMA)")
+        self.assertEqual(catalog[0]["Frequency_or_TimeFrame"], "Quarterly")
+        self.assertEqual(catalog[0]["SourceURL"], SAMA_MONTHLY_STATS_PAGE)
+        self.assertEqual(catalog[0]["ExtractionStatus"], "Live workbook extraction configured")
+        self.assertEqual(sources["KPI_26"]["ExtractedDataURL"], self.SOURCE_URL)
+
+    def test_live_refresh_replaces_baseline_and_shares_the_bulletin_with_kpi_06(self) -> None:
+        page = (
+            b'{"FileRef":"/en-US/Statistics/MonthlyStatistics/Monthly_Statistical_Bulletin_For_Oct_2026.xlsx"}'
+        )
+        responses = {
+            SAMA_KPI06_SOURCE_PAGE: page,
+            "https://www.sama.gov.sa/en-US/Statistics/MonthlyStatistics/Monthly_Statistical_Bulletin_For_Oct_2026.xlsx":
+                self._workbook(),
+        }
+
+        def fake_download(url: str) -> bytes:
+            if url not in responses:
+                raise OSError("External source skipped in this focused refresh test.")
+            return responses[url]
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        with (
+            patch("kpi_dashboard.download_bytes", side_effect=fake_download),
+            patch("kpi_dashboard.post_json", side_effect=OSError("External source skipped.")),
+        ):
+            service._extract_live_sources("2026-12-01T10:00:00+03:00")
+
+        facts = service.facts_for("KPI_26")
+        self.assertEqual(len(facts), 2)
+        self.assertEqual({fact["Unit"] for fact in facts}, {"percent"})
+        self.assertAlmostEqual(facts[-1]["Value"], 11.675958205410776)
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_26")
+        self.assertEqual(status["refreshStatus"], "green")
+        self.assertEqual(status["frequency"], "Quarterly")
+        self.assertEqual(status["latestObservation"], "2026-06-30")
+        self.assertEqual((status["observedFrom"], status["observedTo"]), ("2026-Q1", "2026-Q2"))
+        self.assertTrue(status["liveExtractionConfigured"])
+        self.assertEqual(len(status["latestValues"]), 1)
+        self.assertEqual(status["latestValues"][0]["unit"], "percent")
+        self.assertAlmostEqual(status["latestValues"][0]["value"], 11.675958205410776)
+
+    def test_failed_bulletin_discovery_marks_kpi_26_failed_and_keeps_its_data(self) -> None:
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        before = len(service.facts_for("KPI_26"))
+        with (
+            patch("kpi_dashboard.download_bytes", side_effect=OSError("SAMA unavailable.")),
+            patch("kpi_dashboard.post_json", side_effect=OSError("External source skipped.")),
+        ):
+            service._extract_live_sources("2026-12-01T10:00:00+03:00")
+
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_26")
+        self.assertEqual(status["refreshStatus"], "red")
+        self.assertEqual(len(service.facts_for("KPI_26")), before)
+        self.assertGreater(before, 0)
+
+    def test_workbook_facts_value_is_the_share_percent(self) -> None:
+        data = workbook_data(WORKBOOK_PATH)
+        facts = [fact for fact in data["facts"] if fact["KPI_ID"] == "KPI_26"]
+        self.assertEqual(len(facts), 34)
+        self.assertEqual({fact["Unit"] for fact in facts}, {"percent"})
+        self.assertTrue(all(fact["SourceTable"].endswith("Percentage of Total") for fact in facts))
+        self.assertEqual(facts[0]["PeriodStart"], "2018-01-01")
+        self.assertEqual(facts[-1]["PeriodEnd"], "2026-06-30")
+        self.assertAlmostEqual(facts[-1]["Value"], 11.675958205410776)
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        self.assertEqual([fact["Value"] for fact in service.facts_for("KPI_26")], [f["Value"] for f in facts])
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_26")
+        self.assertEqual(status["observationCount"], 34)
+        self.assertEqual(len(status["latestValues"]), 1)
+        self.assertEqual(status["latestValues"][0]["unit"], "percent")
+        self.assertAlmostEqual(status["latestValues"][0]["value"], 11.675958205410776)
+
+        exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
+        try:
+            self.assertEqual(exported["KPI_26_SME_Credit_Facilities"].max_row, 35)
+            self.assertNotIn("KPI_26_Components", exported.sheetnames)
+        finally:
+            exported.close()
 
 
 class GastatTotalExportsTests(unittest.TestCase):
