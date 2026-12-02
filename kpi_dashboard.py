@@ -72,6 +72,19 @@ GASTAT_KPI13_SOURCE_PAGE = (
 GASTAT_BCI_SOURCE_PAGE = (
     "https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=1340144"
 )
+GASTAT_KPI01_SOURCE_PAGE = (
+    "https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123583"
+)
+FDI_QUARTER_TITLE = re.compile(
+    r"Foreign\s+Direct\s+Investment\s*,?\s*(?:Quarter\s*(\d)\s*(?:of\s*)?(20\d{2})|Q(\d)\s*(?:of\s*)?(20\d{2}))",
+    re.IGNORECASE,
+)
+FDI_MEASURES = ("Inflows", "Outflows", "Net flows")
+GASTAT_KPI01_NOTE = (
+    "Quarterly actual foreign direct investment flows (inflows, outflows and net flows, SAR million) from the "
+    "newest GASTAT quarterly Foreign Direct Investment workbook, which covers 2023 onward. A starred quarter "
+    "is preliminary and a double-starred quarter is updated data; later workbooks replace earlier values."
+)
 GASTAT_KPI25_SOURCE_PAGE = (
     "https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038"
 )
@@ -249,6 +262,7 @@ FACT_HEADERS = (
 FACT_EXPORT_HEADERS = (*FACT_HEADERS[:2], "KPI_Name", *FACT_HEADERS[2:])
 BEC_CODES = {"112", "212", "312", "412", "512", "612", "712", "812"}
 KPI_NAMES_EN = {
+    "KPI_01": "Foreign Direct Investment (FDI) [Actual]",
     "KPI_03": "Cement sales",
     "KPI_04": "Private-sector bank credit (12a)",
     "KPI_05": "Total goods imports",
@@ -271,6 +285,7 @@ KPI_NAMES_EN = {
     "KPI_26": "Credit Facilities to SMEs (% share)",
 }
 KPI_SHEET_SLUGS = {
+    "KPI_01": "FDI_Actual",
     "KPI_03": "Cement_Sales",
     "KPI_04": "Private_Bank_Credit",
     "KPI_05": "Total_Goods_Imports",
@@ -473,6 +488,11 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             source_page_url = SAMA_KPI06_SOURCE_PAGE
             route = f"Newest SAMA monthly statistical bulletin workbook discovered from: {source_page_url}"
             note = KPI06_NOTE
+        elif kpi_id == "KPI_01":
+            url = sources.get(kpi_id, {}).get("ExtractedDataURL") or GASTAT_KPI01_SOURCE_PAGE
+            source_page_url = GASTAT_KPI01_SOURCE_PAGE
+            route = f"Newest quarterly GASTAT Foreign Direct Investment workbook discovered from: {source_page_url}"
+            note = GASTAT_KPI01_NOTE
         elif kpi_id == "KPI_26":
             url = (sources.get(kpi_id, {}).get("ExtractedDataURL") or SAMA_MONTHLY_STATS_PAGE)
             source_page_url = SAMA_MONTHLY_STATS_PAGE
@@ -571,6 +591,13 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "APIMatchStatus": "Verified official API and 2025 publication",
                 "ExtractionStatus": "Live API and publication extraction configured",
             })
+        if kpi_id == "KPI_01":
+            item.update({
+                "Source": "General Authority for Statistics (GASTAT)",
+                "Frequency_or_TimeFrame": "Quarterly",
+                "APIMatchStatus": "Live workbook extraction configured",
+                "ExtractionStatus": "Live workbook extraction configured",
+            })
         if kpi_id == "KPI_26":
             item.update({
                 "Source": "Saudi Central Bank (SAMA)",
@@ -601,7 +628,7 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 else "Live quarterly report extraction configured" if kpi_id == "KPI_16_1"
                 else "Live workbook extraction configured" if kpi_id == "KPI_21"
                 else "Live API and publication extraction configured" if kpi_id == "KPI_25"
-                else "Live workbook extraction configured" if kpi_id == "KPI_26"
+                else "Live workbook extraction configured" if kpi_id in {"KPI_01", "KPI_26"}
                 else "Live daily report extraction configured" if kpi_id == "KPI_15"
                 else "Refresh paused by request" if kpi_id == "KPI_14"
                 else "Extracted"
@@ -876,6 +903,104 @@ def extract_sama_sme_credit_facilities(content: bytes, source_url: str) -> list[
     if not facts:
         raise ValueError(f"SAMA bulletin sheet {SAMA_KPI26_SHEET} contains no quarterly observations.")
     return sorted(facts, key=lambda fact: fact["PeriodStart"])
+
+
+def latest_fdi_workbook_url(page: bytes) -> str:
+    html = unescape(page.decode("utf-8", "replace"))
+    latest: tuple[tuple[int, int], str] | None = None
+    for block in re.split(r"<!--\s*PUBLICATION ACCORDION ITEM\s*-->", html, flags=re.IGNORECASE):
+        title = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", block))
+        match = FDI_QUARTER_TITLE.search(title)
+        if not match or "quarterly" not in title.lower():
+            continue
+        quarter = int(match.group(1) or match.group(3))
+        year = int(match.group(2) or match.group(4))
+        for href in BCI_FILE_LINK.findall(block):
+            if latest is None or (year, quarter) > latest[0]:
+                latest = ((year, quarter), urljoin("https://www.stats.gov.sa/", href))
+    if latest is None:
+        raise ValueError("No quarterly Foreign Direct Investment workbook was found on the GASTAT page.")
+    return latest[1]
+
+
+def extract_gastat_fdi(content: bytes, source_url: str) -> list[dict[str, Any]]:
+    try:
+        workbook = load_workbook(BytesIO(content), data_only=True, read_only=True)
+    except Exception as error:
+        raise ValueError(f"Unable to read GASTAT Foreign Direct Investment workbook: {error}") from error
+    try:
+        sheets = [list(sheet.iter_rows(values_only=True)) for sheet in workbook.worksheets]
+    finally:
+        workbook.close()
+
+    def text(cell: Any) -> str:
+        return re.sub(r"\s+", " ", str(cell)).strip() if cell is not None else ""
+
+    for rows in sheets:
+        quarter_row = next(
+            (
+                index for index, row in enumerate(rows)
+                if sum(bool(re.search(r"\bQ[1-4]\b", text(cell))) for cell in row) >= 4
+            ),
+            None,
+        )
+        if quarter_row is None:
+            continue
+        year_row = next(
+            (
+                index for index in range(quarter_row + 1, min(quarter_row + 4, len(rows)))
+                if sum(bool(re.fullmatch(r"20\d{2}", text(cell))) for cell in rows[index]) >= 4
+            ),
+            None,
+        )
+        if year_row is None:
+            raise ValueError("GASTAT Foreign Direct Investment workbook has quarters but no year row.")
+        periods: dict[int, tuple[int, int, str]] = {}
+        for column, cell in enumerate(rows[quarter_row]):
+            match = re.search(r"\bQ([1-4])\b\s*(\*{0,2})", text(cell))
+            year = text(rows[year_row][column]) if column < len(rows[year_row]) else ""
+            if match and re.fullmatch(r"20\d{2}", year):
+                periods[column] = (int(year), int(match.group(1)), match.group(2))
+        if not periods:
+            raise ValueError("GASTAT Foreign Direct Investment workbook has no quarterly columns.")
+
+        values: dict[str, dict[int, float]] = {}
+        for row in rows[year_row + 1:]:
+            label = next((text(cell) for cell in row if text(cell).lower() in {m.lower() for m in FDI_MEASURES}), None)
+            if label is None:
+                continue
+            measure = next(m for m in FDI_MEASURES if m.lower() == label.lower())
+            values[measure] = {
+                column: float(row[column])
+                for column in periods
+                if column < len(row) and isinstance(row[column], (int, float)) and not isinstance(row[column], bool)
+            }
+        missing = [measure for measure in FDI_MEASURES if not values.get(measure)]
+        if missing:
+            raise ValueError(f"GASTAT Foreign Direct Investment workbook is missing {', '.join(missing)}.")
+
+        facts: list[dict[str, Any]] = []
+        for column, (year, quarter, marker) in sorted(periods.items(), key=lambda item: item[1][:2]):
+            quarter_values = [values[measure].get(column) for measure in FDI_MEASURES]
+            if all(value is None for value in quarter_values):
+                continue  # a quarter listed before GASTAT publishes its values
+            if any(value is None for value in quarter_values):
+                raise ValueError(f"GASTAT FDI for {year} Q{quarter} is incomplete.")
+            inflows, outflows, net = quarter_values
+            if abs(inflows - outflows - net) > 0.5:
+                raise ValueError(f"GASTAT FDI for {year} Q{quarter} net flows do not equal inflows less outflows.")
+            for measure, value in zip(FDI_MEASURES, quarter_values):
+                fact = make_quarter_fact(
+                    "KPI_01", year, quarter, value, "SAR million",
+                    f"GASTAT Quarterly Foreign Direct Investment - {measure}",
+                    source_url, GASTAT_KPI01_NOTE,
+                )
+                fact["ObservationStatus"] = "Preliminary" if marker == "*" else "Reported"
+                facts.append(fact)
+        if not facts:
+            raise ValueError("GASTAT Foreign Direct Investment workbook contains no quarterly observations.")
+        return facts
+    raise ValueError("GASTAT Foreign Direct Investment workbook has no quarterly flows table.")
 
 
 def extract_gfcf_imports(payload: dict[str, Any], source_url: str) -> list[dict[str, Any]]:
@@ -2634,6 +2759,13 @@ class MartService:
             errors["KPI_21"] = str(error)
 
         try:
+            fdi_url = latest_fdi_workbook_url(download_bytes(GASTAT_KPI01_SOURCE_PAGE))
+            extracted["KPI_01"] = extract_gastat_fdi(fetch(fdi_url), fdi_url)
+            notes["KPI_01"] = GASTAT_KPI01_NOTE
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            errors["KPI_01"] = str(error)
+
+        try:
             operating_surplus = extract_gastat_operating_surplus(fetch(GASTAT_KPI25_API_URL))
             operating_surplus.extend(
                 extract_gastat_operating_surplus_report(fetch(GASTAT_KPI25_REPORT_URL))
@@ -2662,7 +2794,7 @@ class MartService:
                 errors["KPI_26"] = str(error)
 
         replace_ids = {
-            "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
+            "KPI_01", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
             "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
             "KPI_25", "KPI_26",
         }
@@ -2712,8 +2844,11 @@ class MartService:
                 self._data["sources"].setdefault("KPI_06", {"KPI_ID": "KPI_06"})["ExtractedDataURL"] = bulletin_url
             if "KPI_26" in successful:
                 self._data["sources"].setdefault("KPI_26", {"KPI_ID": "KPI_26"})["ExtractedDataURL"] = bulletin_url
+            if "KPI_01" in successful:
+                self._data["sources"].setdefault("KPI_01", {"KPI_ID": "KPI_01"})["ExtractedDataURL"] = fdi_url
             for kpi_id in (
                 *DATABASE_REPORT_URLS,
+                "KPI_01",
                 "KPI_06",
                 "KPI_08",
                 "KPI_11",
@@ -2757,6 +2892,8 @@ class MartService:
                         f"GASTAT annual operating-surplus API: {GASTAT_KPI25_API_URL}; "
                         f"2025 total from: {GASTAT_KPI25_REPORT_URL}"
                     )
+                if kpi_id == "KPI_01" and kpi_id in successful:
+                    item["API_or_DataRoute"] = f"GASTAT quarterly Foreign Direct Investment workbook: {fdi_url}"
                 if kpi_id == "KPI_26" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"SAMA monthly statistical bulletin workbook (sheet {SAMA_KPI26_SHEET}): {bulletin_url}"
                 if kpi_id == "KPI_13" and kpi_id in successful:
@@ -2885,7 +3022,7 @@ class MartService:
                     "observedTo": source.get("ObservedTo"),
                     "sourceAccessStatus": source.get("ExtractionStatus"),
                     "liveExtractionConfigured": kpi_id in {
-                        "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
+                        "KPI_01", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
                         "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
                         "KPI_25", "KPI_26"
                     },
@@ -2913,6 +3050,8 @@ class MartService:
                 "Saudi Exchange Historical Reports page and merges them into its retained daily history. "
                 "KPI 25 uses GASTAT's annual operating-surplus API and the national total from the 2025 "
                 "Structural Business Statistics publication. "
+                "KPI 1 reads quarterly foreign direct investment inflows, outflows and net flows from the newest "
+                "GASTAT quarterly FDI workbook. "
                 "KPI 26 reads quarterly SME credit-facility measures from Table 14 of the newest SAMA "
                 "Monthly Statistical Bulletin workbook. "
                 "KPI 14 live refresh is paused by request; its existing observations remain available. "

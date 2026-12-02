@@ -69,6 +69,9 @@ from kpi_dashboard import (
     sama_pos_report_urls,
     extract_sama_private_imports,
     extract_sama_sme_credit_facilities,
+    extract_gastat_fdi,
+    latest_fdi_workbook_url,
+    GASTAT_KPI01_SOURCE_PAGE,
     latest_sama_bulletin_url,
     KPI06_SHEETS,
     KPI_NAMES_EN,
@@ -516,6 +519,146 @@ class SamaSmeCreditFacilitiesTests(unittest.TestCase):
         try:
             self.assertEqual(exported["KPI_26_SME_Credit_Facilities"].max_row, 35)
             self.assertNotIn("KPI_26_Components", exported.sheetnames)
+        finally:
+            exported.close()
+
+
+class GastatFdiTests(unittest.TestCase):
+    SOURCE_URL = "https://www.stats.gov.sa/documents/20117/2435267/Foreign+Direct+Investment%2C+Q2+of+2026.xlsx/abc"
+    QUARTERS = (
+        (2025, "Q1", 100.0, 40.0), (2025, "Q2", 120.0, 30.5), (2025, "Q3", 130.0, 30.0),
+        (2025, "Q4", 140.0, 20.0), (2026, "Q1**", 150.0, 25.0), (2026, "Q2*", 160.0, 35.0),
+    )
+
+    @classmethod
+    def _workbook(cls, quarters=None, net_error=0.0) -> bytes:
+        quarters = quarters or cls.QUARTERS
+        workbook = Workbook()
+        workbook.active.title = "Contents"
+        sheet = workbook.create_sheet("Flows")
+        sheet.append([])
+        sheet.append([])
+        sheet.append(["Quarterly FDI 2026*"])
+        sheet.append(["(Million SAR)"])
+        sheet.append(["Total flows"] + [f"Quarter   {name}  " for _, name, _, _ in quarters] + ["Quarterly FDI by total flows"])
+        sheet.append([])
+        sheet.append([None] + [str(year) for year, *_ in quarters] + ["Expenditure Category"])
+        sheet.append(["Inflow"] + [inflow for _, _, inflow, _ in quarters] + ["Inflows"])
+        sheet.append(["Outflow"] + [outflow for _, _, _, outflow in quarters] + ["Outflows"])
+        sheet.append(["Net"] + [inflow - outflow + net_error for _, _, inflow, outflow in quarters] + ["Net flows"])
+        sheet.append(["* Preliminary data"])
+        buffer = BytesIO()
+        workbook.save(buffer)
+        return buffer.getvalue()
+
+    def test_extracts_inflows_outflows_and_net_flows_per_quarter(self) -> None:
+        facts = extract_gastat_fdi(self._workbook(), self.SOURCE_URL)
+
+        self.assertEqual(len(facts), 18)
+        self.assertEqual({fact["KPI_ID"] for fact in facts}, {"KPI_01"})
+        self.assertEqual({fact["Unit"] for fact in facts}, {"SAR million"})
+        latest = {fact["SourceTable"].rsplit(" - ", 1)[-1]: fact for fact in facts if fact["PeriodStart"] == "2026-04-01"}
+        self.assertEqual(list(latest), ["Inflows", "Outflows", "Net flows"])
+        self.assertEqual([latest[m]["Value"] for m in latest], [160.0, 35.0, 125.0])
+        self.assertEqual((latest["Inflows"]["PeriodStart"], latest["Inflows"]["PeriodEnd"]), ("2026-04-01", "2026-06-30"))
+        self.assertEqual(latest["Inflows"]["MonthName"], "Q2")
+        self.assertIsNone(latest["Inflows"]["Month"])
+        self.assertEqual(latest["Inflows"]["ObservationStatus"], "Preliminary")
+        updated = next(f for f in facts if f["PeriodStart"] == "2026-01-01")
+        self.assertEqual(updated["ObservationStatus"], "Reported")
+
+    def test_rejects_net_flows_that_do_not_reconcile(self) -> None:
+        with self.assertRaisesRegex(ValueError, "do not equal inflows less outflows"):
+            extract_gastat_fdi(self._workbook(net_error=5.0), self.SOURCE_URL)
+
+    def test_rejects_a_workbook_without_the_flows_table(self) -> None:
+        workbook = Workbook()
+        content = BytesIO()
+        workbook.save(content)
+
+        with self.assertRaisesRegex(ValueError, "no quarterly flows table"):
+            extract_gastat_fdi(content.getvalue(), self.SOURCE_URL)
+
+    @staticmethod
+    def _page() -> bytes:
+        def item(title: str, periodicity: str, link: str) -> str:
+            return (
+                '<div class="accordion-item"><span class="td">' + title + '</span>'
+                '<span class="td">' + periodicity + '</span>'
+                '<a href="/documents/20117/2435267/' + link + '.pdf/x"></a>'
+                '<a href="/documents/20117/2435267/' + link + '.xlsx/y"></a></div>'
+                '<!-- PUBLICATION ACCORDION ITEM -->'
+            )
+        return "".join([
+            item("Annual Foreign Direct Investment 2025", "Yearly", "annual2025"),
+            item("Foreign Direct Investment, Quarter 4 2025", "Quarterly", "q4_2025"),
+            item("Foreign Direct Investment, Q2 of 2026", "Quarterly", "q2_2026"),
+            item("Foreign Direct Investment, Quarter 1 2026", "Quarterly", "q1_2026"),
+        ]).encode("utf-8")
+
+    def test_picks_the_newest_quarterly_workbook_and_ignores_annual(self) -> None:
+        self.assertEqual(
+            latest_fdi_workbook_url(self._page()),
+            "https://www.stats.gov.sa/documents/20117/2435267/q2_2026.xlsx/y",
+        )
+        with self.assertRaisesRegex(ValueError, "No quarterly Foreign Direct Investment workbook"):
+            latest_fdi_workbook_url(b"<html></html>")
+
+    def test_metadata_registers_the_gastat_source(self) -> None:
+        catalog = [{"KPI_ID": "KPI_01"}]
+        sources = {}
+
+        apply_configured_source_metadata(catalog, sources)
+
+        self.assertEqual(catalog[0]["Source"], "General Authority for Statistics (GASTAT)")
+        self.assertEqual(catalog[0]["Frequency_or_TimeFrame"], "Quarterly")
+        self.assertEqual(catalog[0]["SourceURL"], GASTAT_KPI01_SOURCE_PAGE)
+        self.assertEqual(catalog[0]["ExtractionStatus"], "Live workbook extraction configured")
+        self.assertEqual(sources["KPI_01"]["ExtractedDataURL"], GASTAT_KPI01_SOURCE_PAGE)
+
+    def test_live_refresh_loads_the_newest_workbook_and_reports_all_three_measures(self) -> None:
+        responses = {
+            GASTAT_KPI01_SOURCE_PAGE: self._page(),
+            "https://www.stats.gov.sa/documents/20117/2435267/q2_2026.xlsx/y": self._workbook(),
+        }
+
+        def fake_download(url: str) -> bytes:
+            if url not in responses:
+                raise OSError("External source skipped in this focused refresh test.")
+            return responses[url]
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        with (
+            patch("kpi_dashboard.download_bytes", side_effect=fake_download),
+            patch("kpi_dashboard.post_json", side_effect=OSError("External source skipped.")),
+        ):
+            service._extract_live_sources("2026-12-02T10:00:00+03:00")
+
+        self.assertEqual(len(service.facts_for("KPI_01")), 18)
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_01")
+        self.assertEqual(status["refreshStatus"], "green")
+        self.assertEqual(status["frequency"], "Quarterly")
+        self.assertEqual(status["latestObservation"], "2026-06-30")
+        self.assertEqual((status["observedFrom"], status["observedTo"]), ("2025-Q1", "2026-Q2"))
+        self.assertTrue(status["liveExtractionConfigured"])
+        self.assertEqual([v["value"] for v in status["latestValues"]], [160.0, 35.0, 125.0])
+
+    def test_workbook_holds_the_published_history_through_q2_2026(self) -> None:
+        facts = [fact for fact in workbook_data(WORKBOOK_PATH)["facts"] if fact["KPI_ID"] == "KPI_01"]
+        self.assertEqual(len(facts), 42)
+        self.assertEqual(facts[0]["PeriodStart"], "2023-01-01")
+        self.assertEqual(facts[-1]["PeriodEnd"], "2026-06-30")
+        latest = {f["SourceTable"].rsplit(" - ", 1)[-1]: f["Value"] for f in facts if f["PeriodStart"] == "2026-04-01"}
+        self.assertAlmostEqual(latest["Inflows"], 22260.295800956021)
+        self.assertAlmostEqual(latest["Net flows"], 19095.926323412754)
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_01")
+        self.assertEqual(status["observationCount"], 42)
+        self.assertEqual(status["name"], "Foreign Direct Investment (FDI) [Actual]")
+        exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
+        try:
+            self.assertEqual(exported["KPI_01_FDI_Actual"].max_row, 43)
         finally:
             exported.close()
 
@@ -1081,6 +1224,7 @@ class DailyArchiveTests(unittest.TestCase):
                 ["2026-11-11", "2026-11-10"],
             )
 
+    @patch.dict("publish_static.LEGACY_KPI_IDS", {"KPI_01": "KPI_17", "KPI_02": "KPI_18"})
     def test_loads_latest_successful_facts_when_newer_archive_is_red(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             archive_dir = Path(directory)
@@ -1102,6 +1246,7 @@ class DailyArchiveTests(unittest.TestCase):
 
             self.assertEqual(facts, [{**last_good_fact, "KPI_ID": "KPI_18"}])
 
+    @patch.dict("publish_static.LEGACY_KPI_IDS", {"KPI_01": "KPI_17", "KPI_02": "KPI_18"})
     def test_migrates_legacy_ids_in_daily_archives_and_refresh_history(self) -> None:
         import gzip
 
@@ -1157,6 +1302,7 @@ class DailyArchiveTests(unittest.TestCase):
 
             self.assertEqual(facts, [retained_fact])
 
+    @patch.dict("publish_static.LEGACY_KPI_IDS", {"KPI_01": "KPI_17", "KPI_02": "KPI_18"})
     def test_uses_current_published_dataset_for_pre_refresh_archive(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             data_dir = Path(directory) / "data"
@@ -1214,6 +1360,7 @@ class DailyArchiveTests(unittest.TestCase):
         self.assertEqual([kpi["id"] for kpi in status["kpis"]], ["KPI_15"])
         self.assertEqual(facts, [{"KPI_ID": "KPI_15", "Value": 9}])
 
+    @patch.dict("publish_static.LEGACY_KPI_IDS", {"KPI_01": "KPI_17", "KPI_02": "KPI_18"})
     def test_falls_back_to_local_data_when_site_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2027,13 +2174,13 @@ class MartServiceTests(unittest.TestCase):
         catalog = {item["KPI_ID"]: item for item in data["catalog"]}
         self.assertEqual(catalog["KPI_17"]["FactSheet"], "17_KPI")
         self.assertEqual(catalog["KPI_18"]["FactSheet"], "18_KPI")
-        self.assertNotIn("KPI_01", catalog)
+        self.assertEqual(catalog["KPI_01"]["FactSheet"], "01_KPI")
         self.assertNotIn("KPI_02", catalog)
 
         source_workbook = load_workbook(WORKBOOK_PATH, read_only=True, data_only=True)
         self.assertIn("17_KPI", source_workbook.sheetnames)
         self.assertIn("18_KPI", source_workbook.sheetnames)
-        self.assertNotIn("01_KPI", source_workbook.sheetnames)
+        self.assertIn("01_KPI", source_workbook.sheetnames)
         self.assertNotIn("02_KPI", source_workbook.sheetnames)
         source_workbook.close()
 

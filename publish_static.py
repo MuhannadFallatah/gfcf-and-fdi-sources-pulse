@@ -20,7 +20,9 @@ DATA = DOCS / "data"
 REFRESH_MINUTES = max(1, int(os.environ.get("KPI_REFRESH_MINUTES", "1440")))
 PUBLISHED_STATUS_URL = "https://muhannadfallatah.github.io/gfcf-and-fdi-sources-pulse/data/status.json"
 PUBLISHED_FACTS_URL = "https://muhannadfallatah.github.io/gfcf-and-fdi-sources-pulse/data/facts.json"
-LEGACY_KPI_IDS = {"KPI_01": "KPI_17", "KPI_02": "KPI_18"}
+# The one-time KPI_01/KPI_02 -> KPI_17/KPI_18 renumbering is complete in every archive and history file, so
+# KPI_01 and KPI_02 are now ordinary KPI ids; the rename machinery stays inert while this map is empty.
+LEGACY_KPI_IDS: dict[str, str] = {}
 LIVE_EXTRACTION_LABEL = "Live extraction succeeded"
 
 
