@@ -1,7 +1,7 @@
 # GFCF and FDI Sources - Pulse â€” GitHub Pages
 
-This repository template provides a static dashboard for 22 Saudi KPI groups
-and 23 data series, including the separate quarterly MOF series KPI 16.1,
+This repository template provides a static dashboard for 23 Saudi KPI groups
+and 24 data series, including the separate quarterly MOF series KPI 16.1,
 plus a scheduled GitHub Actions job that extracts available official GASTAT
 workbooks and rebuilds the Excel and JSON downloads.
 
@@ -86,6 +86,12 @@ KPI 27, Bank Lending to Private Sector, uses the same DataSaudi
 bills discounted, investments in private securities and grand total (SAR million) as four fact rows (`SourceTable`
 identifies the measure) from January 1993; the Grand Total duplicates KPI 4, and the refresh rejects a month whose
 components do not sum to it.
+KPI 35, Total Number of Commercial Registrations, reads the quarterly
+[Business Sector Bulletin](https://mc.gov.sa/nl) PDFs published by the Ministry of Commerce. The newest bulletin is
+discovered on the Ministry's newsletter page at each refresh and merged into the retained history; the workbook is
+seeded with 2024 Q1 to 2026 Q3. It stores the quarter-end total of existing commercial registrations (companies plus
+establishments) from the registrations infographic, and a quarter is accepted only when the two printed counts add up
+to the printed total. Bulletins before 2024 Q1 use a different layout and are not loaded.
 KPI 2, Gross Fixed Capital Formation (GFCF) [Actual], uses the GASTAT database report
 [GDP at current price by expenditure approach](https://database.stats.gov.sa/Build_Reports/main/home/build-report?reportData=262&fetchSavedSlice=true)
 (same Build Reports API as KPIs 5, 7 and 12). It stores the quarterly total Gross Fixed Capital Formation item in
@@ -147,7 +153,7 @@ refresh. The exporter produces:
 - `docs/refresh-history/index.json` and one JSON log snapshot per workflow run
 - `docs/data/facts.json`
 - `docs/data/kpi/KPI_01.json`, `KPI_02.json`, `KPI_03.json` through `KPI_18.json`, plus `KPI_16_1.json`,
-  `KPI_21.json`, `KPI_25.json`, `KPI_26.json`, and `KPI_27.json`,
+  `KPI_21.json`, `KPI_25.json`, `KPI_26.json`, `KPI_27.json`, and `KPI_35.json`,
   and `docs/data/kpi/index.json`
 - `docs/data/Saudi_KPI_Extract.xlsx`
 - `docs/archive/index.json` and one `docs/archive/YYYY-MM-DD.json.gz` full snapshot per day

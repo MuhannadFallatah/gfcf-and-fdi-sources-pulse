@@ -9,6 +9,7 @@ import time
 import calendar
 import re
 import ssl
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import copy
 from html import unescape
@@ -52,6 +53,7 @@ ALLOWED_HOSTS = {
     "database.stats.gov.sa",
     "www.mof.gov.sa",
     "www.saudiexchange.sa",
+    "mc.gov.sa",
 }
 GASTAT_DB_SELECT_URL = "https://database.stats.gov.sa/Build_Reports/flexmonster/select"
 GASTAT_IMPORTS_REPORT_URL = (
@@ -245,6 +247,20 @@ SAMA_KPI26_NOTE = (
     "Authority: micro 1-5 employees or 0-3 million SAR revenue, small 6-49 or 3-40 million, medium 50-249 or "
     "40-200 million; revenue is the primary classifier. Facilities include on- and off-balance-sheet amounts."
 )
+MC_KPI35_SOURCE_URL = "https://mc.gov.sa/nl"
+MC_NEWSLETTER_PAGE = "https://mc.gov.sa/ar/mediacenter/Pages/newslettes.aspx"
+MC_QUARTER_NAMES = {"الأول": 1, "الثاني": 2, "الثالث": 3, "الرابع": 4}
+MC_BULLETIN_LINK = re.compile(r'href="([^"]+\.pdf)"', re.IGNORECASE)
+MC_BULLETIN_QUARTER = re.compile(r"الربع\s+([\u0600-\u06FF]+)\s+(\d{4})")
+# The PDF cover prints the year before the quarter label.
+MC_COVER_QUARTER = re.compile(r"(\d{4})\s+الربع\s+([\u0600-\u06FF]+)")
+MC_KPI35_NOTE = (
+    "Total existing commercial registrations (companies plus establishments) at the end of each quarter, read "
+    "from the registrations infographic of the Ministry of Commerce Quarterly Business Sector Bulletin (PDF). "
+    "The newest bulletin is discovered on the Ministry's newsletter page at refresh and merged into the retained "
+    "history; each figure is accepted only when the printed total equals the companies plus establishments "
+    "split. Bulletins before Q1 2024 use a different layout and are not loaded."
+)
 SAMA_POS_PAGE = "https://www.sama.gov.sa/en-US/Statistics/Indices/Pages/POS.aspx"
 YAMAMA_CEMENT_URL = "https://www.yamamacement.com/ar/Reports/FullReport"
 ARGAAM_CEMENT_REFERENCE_URL = "https://www.argaam.com/ar/financial-reports/cement-monthly-report/2026/66"
@@ -303,6 +319,7 @@ KPI_NAMES_EN = {
     "KPI_25": "Operating Surplus Value",
     "KPI_26": "Credit Facilities to SMEs (% share)",
     "KPI_27": "Bank lending to the private sector",
+    "KPI_35": "Commercial registrations (total)",
 }
 KPI_SHEET_SLUGS = {
     "KPI_01": "FDI_Actual",
@@ -328,6 +345,7 @@ KPI_SHEET_SLUGS = {
     "KPI_25": "Operating_Surplus",
     "KPI_26": "SME_Credit_Facilities",
     "KPI_27": "Private_Bank_Lending",
+    "KPI_35": "Commercial_Registrations",
 }
 MONTHS = {
     name.lower(): number
@@ -523,6 +541,14 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 f"discovered from: {source_page_url}"
             )
             note = SAMA_KPI26_NOTE
+        elif kpi_id == "KPI_35":
+            url = sources.get(kpi_id, {}).get("ExtractedDataURL") or MC_NEWSLETTER_PAGE
+            source_page_url = MC_KPI35_SOURCE_URL
+            route = (
+                "Newest Ministry of Commerce quarterly business-sector bulletin (PDF) "
+                f"discovered from: {MC_NEWSLETTER_PAGE}"
+            )
+            note = MC_KPI35_NOTE
         elif kpi_id == "KPI_16":
             url = DATASAUDI_CAPEX_URL
             source_page_url = DATASAUDI_CAPEX_PAGE
@@ -581,7 +607,9 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "Quarterly MOF budget-performance reports are available from Q1 2022; earlier quarters are not included."
                 if kpi_id == "KPI_16_1" else
                 "The GASTAT API does not declare the value unit or scale; its values are retained unscaled."
-                if kpi_id == "KPI_25" else None
+                if kpi_id == "KPI_25" else
+                "Bulletins before Q1 2024 use a different layout and are not loaded."
+                if kpi_id == "KPI_35" else None
             ),
             "ExtractionNote": note,
         })
@@ -634,6 +662,13 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "APIMatchStatus": "Verified official monthly bulletin workbook (sheet 14)",
                 "ExtractionStatus": "Live workbook extraction configured",
             })
+        if kpi_id == "KPI_35":
+            item.update({
+                "Source": "Ministry of Commerce (MC)",
+                "Frequency_or_TimeFrame": "Quarterly",
+                "APIMatchStatus": "Verified official quarterly bulletin (PDF)",
+                "ExtractionStatus": "Live PDF extraction configured",
+            })
         if kpi_id == "KPI_15":
             item.update({
                 "Source": "Saudi Exchange",
@@ -658,6 +693,7 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 else "Live workbook extraction configured" if kpi_id == "KPI_21"
                 else "Live API and publication extraction configured" if kpi_id == "KPI_25"
                 else "Live workbook extraction configured" if kpi_id in {"KPI_01", "KPI_26"}
+                else "Live PDF extraction configured" if kpi_id == "KPI_35"
                 else "Live daily report extraction configured" if kpi_id == "KPI_15"
                 else "Refresh paused by request" if kpi_id == "KPI_14"
                 else "Extracted"
@@ -972,6 +1008,65 @@ def extract_sama_sme_credit_facilities(content: bytes, source_url: str) -> list[
     if not facts:
         raise ValueError(f"SAMA bulletin sheet {SAMA_KPI26_SHEET} contains no quarterly observations.")
     return sorted(facts, key=lambda fact: fact["PeriodStart"])
+
+
+def latest_mc_bulletin(page: bytes) -> tuple[str, int, int]:
+    html = unescape(page.decode("utf-8", "replace"))
+    latest: tuple[tuple[int, int], str] | None = None
+    for block in html.split("mc-card--box")[1:]:
+        link = MC_BULLETIN_LINK.search(block)
+        title = MC_BULLETIN_QUARTER.search(block)
+        quarter = MC_QUARTER_NAMES.get(title.group(1)) if title else None
+        if not link or quarter is None:
+            continue
+        period = (int(title.group(2)), quarter)
+        if latest is None or period > latest[0]:
+            latest = (period, urljoin(MC_NEWSLETTER_PAGE, link.group(1)))
+    if latest is None:
+        raise ValueError("No quarterly business-sector bulletin was found on the Ministry of Commerce page.")
+    return latest[1], latest[0][0], latest[0][1]
+
+
+def mc_registration_total(layout_text: str) -> int | None:
+    # The infographic prints the total on its own line and, separately, the companies and establishments
+    # counts side by side; the total is trusted only when the two counts add up to it.
+    rows = [
+        [int(number.replace(",", "")) for number in re.findall(r"(?<![\d,.])\d{1,3}(?:,\d{3})+(?![\d,])", line)]
+        for line in layout_text.splitlines()
+    ]
+    totals = {row[0] for row in rows if len(row) == 1 and row[0] >= 100_000}
+    splits = {row[0] + row[1] for row in rows if len(row) == 2}
+    matched = totals & splits
+    return matched.pop() if len(matched) == 1 else None
+
+
+def extract_mc_commercial_registrations(
+    content: bytes, source_url: str, year: int, quarter: int,
+) -> list[dict[str, Any]]:
+    try:
+        reader = PdfReader(BytesIO(content))
+        cover = unicodedata.normalize("NFKC", reader.pages[0].extract_text() or "").replace("\u0640", "")
+        cover_match = MC_COVER_QUARTER.search(cover)
+        if not cover_match or (int(cover_match.group(1)), MC_QUARTER_NAMES.get(cover_match.group(2))) != (year, quarter):
+            raise ValueError(f"Ministry of Commerce bulletin cover does not show {year} Q{quarter}.")
+        totals = set()
+        for page in reader.pages:
+            total = mc_registration_total(
+                unicodedata.normalize("NFKC", page.extract_text(extraction_mode="layout") or "")
+            )
+            if total is not None:
+                totals.add(total)
+    except (PdfReadError, OSError, EOFError, IndexError) as error:
+        raise ValueError(f"Unable to read Ministry of Commerce bulletin PDF: {error}") from error
+    if len(totals) != 1:
+        raise ValueError(
+            f"Ministry of Commerce bulletin for {year} Q{quarter} has no unique reconciled registrations total."
+        )
+    return [make_quarter_fact(
+        "KPI_35", year, quarter, totals.pop(), "registrations",
+        "MC Quarterly Business Sector Bulletin - existing commercial registrations (companies + establishments)",
+        source_url, MC_KPI35_NOTE,
+    )]
 
 
 def latest_fdi_workbook_url(page: bytes) -> str:
@@ -2929,10 +3024,18 @@ class MartService:
             except (OSError, ValueError, KeyError, IndexError) as error:
                 errors["KPI_26"] = str(error)
 
+        mc_url = ""
+        try:
+            mc_url, mc_year, mc_quarter = latest_mc_bulletin(download_bytes(MC_NEWSLETTER_PAGE))
+            extracted["KPI_35"] = extract_mc_commercial_registrations(fetch(mc_url), mc_url, mc_year, mc_quarter)
+            notes["KPI_35"] = MC_KPI35_NOTE
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            errors["KPI_35"] = str(error)
+
         replace_ids = {
             "KPI_01", "KPI_02", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
             "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
-            "KPI_25", "KPI_26", "KPI_27",
+            "KPI_25", "KPI_26", "KPI_27", "KPI_35",
         }
         successful = {
             kpi_id: rows for kpi_id, rows in extracted.items()
@@ -2952,6 +3055,17 @@ class MartService:
                 pos_facts_by_period.values(),
                 key=lambda fact: (fact["PeriodStart"], fact["SourceTable"]),
             )
+        if "KPI_35" in successful:
+            # Each bulletin reports one quarter, so the newest quarter is merged into the retained history.
+            registrations = {
+                (fact["Year"], fact["MonthName"]): fact
+                for fact in existing_facts
+                if fact.get("KPI_ID") == "KPI_35"
+            }
+            registrations.update({
+                (fact["Year"], fact["MonthName"]): fact for fact in successful["KPI_35"]
+            })
+            successful["KPI_35"] = sorted(registrations.values(), key=lambda fact: fact["PeriodStart"])
         replacement_facts = [row for rows in successful.values() for row in rows]
         with self._lock:
             self._data["facts"] = [
@@ -2982,6 +3096,8 @@ class MartService:
                 self._data["sources"].setdefault("KPI_26", {"KPI_ID": "KPI_26"})["ExtractedDataURL"] = bulletin_url
             if "KPI_01" in successful:
                 self._data["sources"].setdefault("KPI_01", {"KPI_ID": "KPI_01"})["ExtractedDataURL"] = fdi_url
+            if "KPI_35" in successful:
+                self._data["sources"].setdefault("KPI_35", {"KPI_ID": "KPI_35"})["ExtractedDataURL"] = mc_url
             for kpi_id in (
                 *DATABASE_REPORT_URLS,
                 "KPI_01",
@@ -2994,6 +3110,7 @@ class MartService:
                 "KPI_21",
                 "KPI_25",
                 "KPI_26",
+                "KPI_35",
             ):
                 if kpi_id in successful:
                     periods = sorted(
@@ -3032,6 +3149,8 @@ class MartService:
                     item["API_or_DataRoute"] = f"GASTAT quarterly Foreign Direct Investment workbook: {fdi_url}"
                 if kpi_id == "KPI_26" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"SAMA monthly statistical bulletin workbook (sheet {SAMA_KPI26_SHEET}): {bulletin_url}"
+                if kpi_id == "KPI_35" and kpi_id in successful:
+                    item["API_or_DataRoute"] = f"Ministry of Commerce quarterly business-sector bulletin (PDF): {mc_url}"
                 if kpi_id == "KPI_13" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"GASTAT STS workbook: {permits_url}"
                 if kpi_id == "KPI_10":
@@ -3160,7 +3279,7 @@ class MartService:
                     "liveExtractionConfigured": kpi_id in {
                         "KPI_01", "KPI_02", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
                         "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
-                        "KPI_25", "KPI_26", "KPI_27"
+                        "KPI_25", "KPI_26", "KPI_27", "KPI_35"
                     },
                 }
             )
@@ -3192,6 +3311,8 @@ class MartService:
                 "GASTAT quarterly FDI workbook. "
                 "KPI 26 reads quarterly SME credit-facility measures from Table 14 of the newest SAMA "
                 "Monthly Statistical Bulletin workbook. "
+                "KPI 35 reads the total number of existing commercial registrations from the newest Ministry of "
+                "Commerce quarterly business-sector bulletin (PDF). "
                 "KPI 14 live refresh is paused by request; its existing observations remain available. "
                 "Other KPIs need verified provider-specific connectors."
             ),

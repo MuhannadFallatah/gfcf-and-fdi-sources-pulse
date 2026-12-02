@@ -71,6 +71,10 @@ from kpi_dashboard import (
     extract_sama_sme_credit_facilities,
     extract_gastat_fdi,
     extract_datasaudi_bank_lending,
+    extract_mc_commercial_registrations,
+    latest_mc_bulletin,
+    mc_registration_total,
+    MC_NEWSLETTER_PAGE,
     DATASAUDI_PRIVATE_LENDING_URL,
     extract_gastat_gfcf,
     GASTAT_GFCF_INDEX,
@@ -845,6 +849,114 @@ class DataSaudiBankLendingTests(unittest.TestCase):
         exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
         try:
             self.assertEqual(exported["KPI_27_Private_Bank_Lending"].max_row, 1625)
+        finally:
+            exported.close()
+
+
+class McCommercialRegistrationsTests(unittest.TestCase):
+    URL = "https://mc.gov.sa/ar/mediacenter/Documents/MCAQ32026.pdf"
+    LAYOUT = (
+        "     646,198              1,259,108                                   1.9\n"
+        "     363,504               910,081                                     47\n"
+        "                                                1,905,306\n"
+        "      58,472     85,727      89,028      90,584     269,038     368,527     586,074\n"
+    )
+
+    @staticmethod
+    def _listing() -> bytes:
+        cards = "".join(
+            f'<div class="mc-card mc-card--box"><span class="text"> {title}</span>'
+            f'<a target="_blank" href="https://mc.gov.sa/ar/mediacenter/Documents/{name}.pdf" '
+            f'class="mc-card-down"></a></div>'
+            for title, name in (
+                ("النشرة الربعية لقطاع الأعمال الربع الثاني 2026م", "MCAQ2-2026"),
+                ("النشرة الربعية لقطاع الأعمال الربع الثالث 2026", "MCAQ32026"),
+                ("النشرة الربعية لقطاع الأعمال الربع الرابع 2025م", "MCQ4-2025"),
+            )
+        )
+        return f"<html><body>{cards}</body></html>".encode("utf-8")
+
+    @staticmethod
+    def _reader(cover: str, layout: str):
+        class Page:
+            def __init__(self, text: str) -> None:
+                self.text = text
+
+            def extract_text(self, **_kwargs) -> str:
+                return self.text
+
+        class Reader:
+            def __init__(self, _stream) -> None:
+                self.pages = [Page(cover), Page(layout)]
+
+        return Reader
+
+    def _extract(self, cover: str = "mc.gov.sa\n2026 الربع الثالث15 :العدد\n", layout: str | None = None):
+        with patch("kpi_dashboard.PdfReader", self._reader(cover, self.LAYOUT if layout is None else layout)):
+            return extract_mc_commercial_registrations(b"%PDF", self.URL, 2026, 3)
+
+    def test_picks_the_newest_quarter_regardless_of_file_name(self) -> None:
+        self.assertEqual(latest_mc_bulletin(self._listing()), (self.URL, 2026, 3))
+
+    def test_total_is_trusted_only_when_the_two_counts_add_up_to_it(self) -> None:
+        self.assertEqual(mc_registration_total(self.LAYOUT), 1_905_306)
+        self.assertIsNone(mc_registration_total(self.LAYOUT.replace("1,905,306", "1,905,307")))
+
+    def test_extracts_one_quarter_end_fact(self) -> None:
+        (fact,) = self._extract()
+
+        self.assertEqual((fact["KPI_ID"], fact["Value"], fact["Unit"]), ("KPI_35", 1_905_306.0, "registrations"))
+        self.assertEqual((fact["Year"], fact["MonthName"], fact["Month"]), (2026, "Q3", None))
+        self.assertEqual((fact["PeriodStart"], fact["PeriodEnd"]), ("2026-07-01", "2026-09-30"))
+        self.assertEqual(fact["SourceURL"], self.URL)
+
+    def test_cover_with_kashida_still_matches_and_a_different_quarter_is_rejected(self) -> None:
+        self.assertEqual(len(self._extract(cover="2026 الربع الثــالث15")), 1)
+        with self.assertRaisesRegex(ValueError, "cover does not show 2026 Q3"):
+            self._extract(cover="2026 الربع الثاني")
+
+    def test_rejects_a_bulletin_without_a_reconciled_total(self) -> None:
+        with self.assertRaisesRegex(ValueError, "no unique reconciled"):
+            self._extract(layout=self.LAYOUT.replace("1,905,306", "1,905,307"))
+
+    def test_live_refresh_merges_the_newest_quarter_into_the_workbook_history(self) -> None:
+        def fake_download(url: str) -> bytes:
+            if url == MC_NEWSLETTER_PAGE:
+                return self._listing()
+            if url == self.URL:
+                return b"%PDF"
+            raise OSError("External source skipped in this focused refresh test.")
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        with (
+            patch("kpi_dashboard.download_bytes", side_effect=fake_download),
+            patch("kpi_dashboard.post_json", side_effect=OSError("External source skipped.")),
+            patch("kpi_dashboard.PdfReader", self._reader("2026 الربع الثالث15", self.LAYOUT)),
+        ):
+            service._extract_live_sources("2026-12-02T10:00:00+03:00")
+
+        facts = service.facts_for("KPI_35")
+        self.assertEqual(len(facts), 11)
+        self.assertEqual(facts[-1]["SourceURL"], self.URL)
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_35")
+        self.assertEqual(status["refreshStatus"], "green")
+        self.assertEqual(status["frequency"], "Quarterly")
+        self.assertEqual(status["latestObservation"], "2026-09-30")
+        self.assertTrue(status["liveExtractionConfigured"])
+
+    def test_workbook_holds_the_quarterly_history_from_2024(self) -> None:
+        facts = [fact for fact in workbook_data(WORKBOOK_PATH)["facts"] if fact["KPI_ID"] == "KPI_35"]
+        self.assertEqual(len(facts), 11)
+        self.assertEqual((facts[0]["PeriodStart"], facts[0]["Value"]), ("2024-01-01", 1_456_043.0))
+        self.assertEqual((facts[-1]["PeriodEnd"], facts[-1]["Value"]), ("2026-09-30", 1_905_306.0))
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_35")
+        self.assertEqual(status["observationCount"], 11)
+        self.assertEqual(status["name"], "Commercial registrations (total)")
+        exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
+        try:
+            self.assertEqual(exported["KPI_35_Commercial_Registrations"].max_row, 12)
         finally:
             exported.close()
 
