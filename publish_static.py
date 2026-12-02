@@ -21,6 +21,48 @@ REFRESH_MINUTES = max(1, int(os.environ.get("KPI_REFRESH_MINUTES", "1440")))
 PUBLISHED_STATUS_URL = "https://muhannadfallatah.github.io/saudi-kpi-dashboard/data/status.json"
 PUBLISHED_FACTS_URL = "https://muhannadfallatah.github.io/saudi-kpi-dashboard/data/facts.json"
 LEGACY_KPI_IDS = {"KPI_01": "KPI_17", "KPI_02": "KPI_18"}
+LIVE_EXTRACTION_LABEL = "Live extraction succeeded"
+
+
+def last_live_extractions(history_dir: Path, kpi_ids: set[str]) -> dict[str, str]:
+    """Timestamp of each KPI's newest run that ended in a successful live extraction."""
+    index_path = history_dir / "index.json"
+    remaining = set(kpi_ids)
+    found: dict[str, str] = {}
+    if not remaining or not index_path.exists():
+        return found
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    runs = index.get("runs") if isinstance(index, dict) else None
+    if not isinstance(runs, list):
+        raise ValueError(f"Invalid refresh history index: {index_path}")
+    for run in runs:  # the index is newest first
+        snapshot_path = history_dir / run["url"]
+        if not snapshot_path.exists():
+            continue
+        entries = json.loads(snapshot_path.read_text(encoding="utf-8")).get("log", {}).get("entries", [])
+        for entry in entries:
+            kpi_id = entry.get("kpiId")
+            if kpi_id in remaining and entry.get("label") == LIVE_EXTRACTION_LABEL and entry.get("timestamp"):
+                found[kpi_id] = entry["timestamp"]
+                remaining.discard(kpi_id)
+        if not remaining:
+            break
+    return found
+
+
+def add_last_extracted(snapshot: dict[str, Any], history_dir: Path) -> None:
+    """Set lastExtracted on every KPI so a failed or paused KPI still shows its last successful extraction."""
+    kpis = snapshot.get("kpis", [])
+    earlier = last_live_extractions(
+        history_dir,
+        {kpi["id"] for kpi in kpis if kpi.get("refreshLabel") != LIVE_EXTRACTION_LABEL},
+    )
+    for kpi in kpis:
+        kpi["lastExtracted"] = (
+            kpi.get("lastChecked") or snapshot.get("lastRefresh")
+            if kpi.get("refreshLabel") == LIVE_EXTRACTION_LABEL
+            else earlier.get(kpi["id"])
+        )
 
 
 def write_json(path: Path, payload: object) -> None:
@@ -364,6 +406,7 @@ def main() -> None:
     archived_facts = last_successful_archive_facts(DOCS / "archive", missing_kpis)
     service.retain_last_known_facts([*pre_refresh_facts, *archived_facts])
     snapshot = service.snapshot()
+    add_last_extracted(snapshot, DOCS / "refresh-history")
     status = {
         **snapshot,
         "generatedAt": generated_at,

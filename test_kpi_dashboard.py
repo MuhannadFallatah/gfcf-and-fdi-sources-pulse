@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 from openpyxl import Workbook, load_workbook
 
 from publish_static import (
+    add_last_extracted,
     archive_daily_snapshot,
     archive_refresh_run,
     build_refresh_log,
@@ -990,6 +991,53 @@ class RefreshLogTests(unittest.TestCase):
 
 
 class DailyArchiveTests(unittest.TestCase):
+    def test_failed_kpi_keeps_the_timestamp_of_its_last_successful_extraction(self) -> None:
+        def entry(kpi_id, label, timestamp):
+            return {"kpiId": kpi_id, "label": label, "timestamp": timestamp}
+
+        ok, failed = "Live extraction succeeded", "Live extraction failed"
+        with tempfile.TemporaryDirectory() as directory:
+            history = Path(directory)
+            for run_id, generated, entries in (
+                ("1", "2026-12-01T08:00:00+03:00", [entry("KPI_08", ok, "2026-12-01T08:00:00+03:00"),
+                                                    entry("KPI_15", ok, "2026-12-01T08:00:00+03:00")]),
+                ("2", "2026-12-01T09:00:00+03:00", [entry("KPI_08", ok, "2026-12-01T09:00:00+03:00"),
+                                                    entry("KPI_15", failed, "2026-12-01T09:00:00+03:00")]),
+                ("3", "2026-12-01T10:00:00+03:00", [entry("KPI_08", failed, "2026-12-01T10:00:00+03:00"),
+                                                    entry("KPI_15", failed, "2026-12-01T10:00:00+03:00"),
+                                                    entry("KPI_10", "Excluded by request", "2026-12-01T10:00:00+03:00")]),
+            ):
+                archive_refresh_run(
+                    history,
+                    {"generatedAt": generated, "summary": {"kpiCount": len(entries)}, "entries": entries},
+                    run_id, run_id, "1", "schedule",
+                )
+            snapshot = {
+                "lastRefresh": "2026-12-02T10:00:00+03:00",
+                "kpis": [
+                    {"id": "KPI_03", "refreshLabel": ok, "lastChecked": "2026-12-02T10:00:00+03:00"},
+                    {"id": "KPI_08", "refreshLabel": failed, "lastChecked": "2026-12-02T10:00:00+03:00"},
+                    {"id": "KPI_15", "refreshLabel": failed, "lastChecked": "2026-12-02T10:00:00+03:00"},
+                    {"id": "KPI_10", "refreshLabel": "Excluded by request", "lastChecked": "2026-12-02T10:00:00+03:00"},
+                ],
+            }
+
+            add_last_extracted(snapshot, history)
+
+        extracted = {kpi["id"]: kpi["lastExtracted"] for kpi in snapshot["kpis"]}
+        self.assertEqual(extracted, {
+            "KPI_03": "2026-12-02T10:00:00+03:00",
+            "KPI_08": "2026-12-01T09:00:00+03:00",
+            "KPI_15": "2026-12-01T08:00:00+03:00",
+            "KPI_10": None,
+        })
+
+    def test_last_extracted_is_none_without_refresh_history(self) -> None:
+        snapshot = {"kpis": [{"id": "KPI_08", "refreshLabel": "Live extraction failed"}]}
+        with tempfile.TemporaryDirectory() as directory:
+            add_last_extracted(snapshot, Path(directory))
+        self.assertIsNone(snapshot["kpis"][0]["lastExtracted"])
+
     def test_creates_one_immutable_snapshot_per_riyadh_date(self) -> None:
         import gzip
 
