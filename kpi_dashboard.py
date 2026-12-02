@@ -3042,7 +3042,7 @@ HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Saudi KPI Data Monitor</title>
+<title>GFCF and FDI Sources - Pulse</title>
 <style>
 :root{font-family:Inter,Segoe UI,Arial,sans-serif;color:#162238;background:#f3f6fb}
 *{box-sizing:border-box}body{margin:0}.top{background:#102844;color:#fff;padding:24px max(22px,calc((100vw - 1200px)/2))}
@@ -3060,7 +3060,7 @@ a{color:#1268ba}.foot{font-size:12px;color:#6a788b;margin:14px 2px}#message{marg
 </style>
 </head>
 <body>
-<header class="top"><h1>Saudi KPI Data Monitor</h1>
+<header class="top"><h1>GFCF and FDI Sources - Pulse</h1>
 <p>All KPIs · refresh monitoring · downloadable Excel · JSON API</p></header>
 <main class="wrap">
 <div id="notice" class="notice">Loading data and refresh status…</div>

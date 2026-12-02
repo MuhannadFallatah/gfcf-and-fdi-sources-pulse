@@ -1,6 +1,6 @@
 {
   "info": {
-    "name": "Saudi KPI Data Monitor API",
+    "name": "GFCF and FDI Sources - Pulse API",
     "description": "Static JSON/XLSX endpoints published on GitHub Pages. Read-only GET requests, no authentication. Data is regenerated hourly by GitHub Actions.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },

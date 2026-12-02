@@ -1,4 +1,4 @@
-# Saudi KPI Data Monitor — GitHub Pages
+# GFCF and FDI Sources - Pulse — GitHub Pages
 
 This repository template provides a static dashboard for 19 Saudi KPI groups
 and 20 data series, including the separate quarterly MOF series KPI 16.1,
