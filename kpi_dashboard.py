@@ -63,6 +63,15 @@ GASTAT_END_USE_REPORT_URL = (
 )
 GASTAT_END_USE_INDEX = "DPV_IMP_ENDU_EFFT020101"
 GFCF_END_USE = "Gross Fixed Capital Formation"
+GASTAT_GFCF_REPORT_URL = (
+    "https://database.stats.gov.sa/Build_Reports/main/home/build-report?reportData=262&fetchSavedSlice=true"
+)
+GASTAT_GFCF_INDEX = "DPV_NA_EXP_Q_EFNA0101"
+GASTAT_GFCF_ITEM = "Gross Fixed Capital Formation"
+GASTAT_KPI02_NOTE = (
+    "GASTAT database report 'Gross domestic product (GDP) at current price by expenditure approach': quarterly "
+    "Gross Fixed Capital Formation (actual national accounts expenditure item), SAR million, from 2010 Q1."
+)
 GASTAT_KPI08_SOURCE_PAGE = (
     "https://www.stats.gov.sa/ar/statistics-tabs?tab=436312&category=123481"
 )
@@ -125,11 +134,13 @@ KPI11_ITR_NOTE = (
     "(table 1.2: oil exports value), SAR million; starred observations are preliminary."
 )
 DATABASE_REPORT_URLS = {
+    "KPI_02": GASTAT_GFCF_REPORT_URL,
     "KPI_05": GASTAT_IMPORTS_REPORT_URL,
     "KPI_07": GASTAT_END_USE_REPORT_URL,
     "KPI_12": GASTAT_TOTAL_EXPORTS_REPORT_URL,
 }
 DATABASE_REPORT_NOTES = {
+    "KPI_02": GASTAT_KPI02_NOTE,
     "KPI_12": "GASTAT database report 'Exports Value by End Use': monthly sum of all end-use categories "
               "(total goods exports), SAR million.",
     "KPI_05": "GASTAT database report 'Imports Value by Central Product Classification (CPC2.1)': "
@@ -263,6 +274,7 @@ FACT_EXPORT_HEADERS = (*FACT_HEADERS[:2], "KPI_Name", *FACT_HEADERS[2:])
 BEC_CODES = {"112", "212", "312", "412", "512", "612", "712", "812"}
 KPI_NAMES_EN = {
     "KPI_01": "Foreign Direct Investment (FDI) [Actual]",
+    "KPI_02": "Gross Fixed Capital Formation (GFCF) [Actual]",
     "KPI_03": "Cement sales",
     "KPI_04": "Private-sector bank credit (12a)",
     "KPI_05": "Total goods imports",
@@ -286,6 +298,7 @@ KPI_NAMES_EN = {
 }
 KPI_SHEET_SLUGS = {
     "KPI_01": "FDI_Actual",
+    "KPI_02": "GFCF_Actual",
     "KPI_03": "Cement_Sales",
     "KPI_04": "Private_Bank_Credit",
     "KPI_05": "Total_Goods_Imports",
@@ -591,6 +604,13 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "APIMatchStatus": "Verified official API and 2025 publication",
                 "ExtractionStatus": "Live API and publication extraction configured",
             })
+        if kpi_id == "KPI_02":
+            item.update({
+                "Source": "General Authority for Statistics (GASTAT)",
+                "Frequency_or_TimeFrame": "Quarterly",
+                "APIMatchStatus": "Verified GASTAT database report API",
+                "ExtractionStatus": "Live API extraction configured",
+            })
         if kpi_id == "KPI_01":
             item.update({
                 "Source": "General Authority for Statistics (GASTAT)",
@@ -701,6 +721,46 @@ def extract_total_exports(payload: dict[str, Any], source_url: str) -> list[dict
             "Monthly total goods exports (sum of end-use categories), converted from SAR to SAR million.",
         )
         for (year, month), total in sorted(totals.items())
+    ]
+
+
+def fetch_gastat_gfcf() -> dict[str, Any]:
+    return post_json(GASTAT_DB_SELECT_URL, {
+        "type": "select",
+        "index": GASTAT_GFCF_INDEX,
+        "query": {"aggs": {
+            "by": {"rows": [{"uniqueName": "EXPENDITURE_ITEMS_ENGL"}], "cols": [{"uniqueName": "YEAR_QUARTER_TIME"}]},
+            "values": [{"func": "sum", "field": {"uniqueName": "OBSVALUE_OBSV"}}],
+        }},
+        "page": 0,
+    })
+
+
+def extract_gastat_gfcf(payload: dict[str, Any], source_url: str) -> list[dict[str, Any]]:
+    if payload.get("pageTotal", 1) != 1:
+        raise ValueError("GASTAT national-accounts response is paged; expected a single page.")
+    quarters: dict[tuple[int, int], float] = {}
+    for item in payload.get("aggs", []):
+        keys = item.get("keys") or {}
+        if keys.get("EXPENDITURE_ITEMS_ENGL") != GASTAT_GFCF_ITEM or not keys.get("YEAR_QUARTER_TIME"):
+            continue  # other expenditure items, item subtotals and the grand total
+        match = re.fullmatch(r"\s*(\d{4})\s*-\s*Q([1-4])\s*", str(keys["YEAR_QUARTER_TIME"]))
+        value = ((item.get("values") or {}).get("OBSVALUE_OBSV") or {}).get("sum")
+        if not match or not isinstance(value, (int, float)) or isinstance(value, bool):
+            raise ValueError(f"Unexpected GASTAT Gross Fixed Capital Formation observation: {item}")
+        period = (int(match.group(1)), int(match.group(2)))
+        if period in quarters:
+            raise ValueError(f"GASTAT repeats Gross Fixed Capital Formation for {period[0]} Q{period[1]}.")
+        quarters[period] = float(value)
+    if not quarters:
+        raise ValueError(f"GASTAT national-accounts response has no '{GASTAT_GFCF_ITEM}' observations.")
+    return [
+        make_quarter_fact(
+            "KPI_02", year, quarter, value, "SAR million",
+            "GASTAT National Accounts - GDP at Current Prices by Expenditure Approach - Gross Fixed Capital Formation",
+            source_url, GASTAT_KPI02_NOTE,
+        )
+        for (year, quarter), value in sorted(quarters.items())
     ]
 
 
@@ -2735,6 +2795,12 @@ class MartService:
             errors["KPI_11"] = str(error)
 
         try:
+            extracted["KPI_02"] = extract_gastat_gfcf(fetch_gastat_gfcf(), GASTAT_GFCF_REPORT_URL)
+            notes["KPI_02"] = GASTAT_KPI02_NOTE
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            errors["KPI_02"] = str(error)
+
+        try:
             extracted["KPI_12"] = extract_total_exports(fetch_gastat_total_exports(), GASTAT_TOTAL_EXPORTS_REPORT_URL)
             notes["KPI_12"] = "Extracted from the GASTAT database report Exports Value by End Use."
         except (OSError, ValueError, KeyError, IndexError) as error:
@@ -2794,7 +2860,7 @@ class MartService:
                 errors["KPI_26"] = str(error)
 
         replace_ids = {
-            "KPI_01", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
+            "KPI_01", "KPI_02", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
             "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
             "KPI_25", "KPI_26",
         }
@@ -3022,7 +3088,7 @@ class MartService:
                     "observedTo": source.get("ObservedTo"),
                     "sourceAccessStatus": source.get("ExtractionStatus"),
                     "liveExtractionConfigured": kpi_id in {
-                        "KPI_01", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
+                        "KPI_01", "KPI_02", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
                         "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
                         "KPI_25", "KPI_26"
                     },
@@ -3050,6 +3116,7 @@ class MartService:
                 "Saudi Exchange Historical Reports page and merges them into its retained daily history. "
                 "KPI 25 uses GASTAT's annual operating-surplus API and the national total from the 2025 "
                 "Structural Business Statistics publication. "
+                "KPI 2 reads quarterly Gross Fixed Capital Formation from the GASTAT national-accounts database report. "
                 "KPI 1 reads quarterly foreign direct investment inflows, outflows and net flows from the newest "
                 "GASTAT quarterly FDI workbook. "
                 "KPI 26 reads quarterly SME credit-facility measures from Table 14 of the newest SAMA "

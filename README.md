@@ -1,7 +1,7 @@
 # GFCF and FDI Sources - Pulse — GitHub Pages
 
-This repository template provides a static dashboard for 20 Saudi KPI groups
-and 21 data series, including the separate quarterly MOF series KPI 16.1,
+This repository template provides a static dashboard for 21 Saudi KPI groups
+and 22 data series, including the separate quarterly MOF series KPI 16.1,
 plus a scheduled GitHub Actions job that extracts available official GASTAT
 workbooks and rebuilds the Excel and JSON downloads.
 
@@ -80,6 +80,11 @@ KPI 21 uses GASTAT's newest monthly
 It includes index values from Table 2 and rates of change from Table 3 as
 separate facts with distinct `SourceTable` labels; rate ratios are converted
 to percent. The combined observations are in the workbook's `21_KPI` sheet.
+KPI 2, Gross Fixed Capital Formation (GFCF) [Actual], uses the GASTAT database report
+[GDP at current price by expenditure approach](https://database.stats.gov.sa/Build_Reports/main/home/build-report?reportData=262&fetchSavedSlice=true)
+(same Build Reports API as KPIs 5, 7 and 12). It stores the quarterly total Gross Fixed Capital Formation item in
+SAR million from 2010 Q1; the government, non-government, oil and non-oil splits are not loaded. The report does not
+declare a unit; the values are consistent with GDP in SAR million.
 KPI 1, Foreign Direct Investment (FDI) [Actual], uses the newest quarterly GASTAT
 [Foreign Direct Investment](https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123583) workbook,
 discovered at each refresh. It stores actual quarterly inflows, outflows and net flows (SAR million) as three
@@ -135,7 +140,7 @@ refresh. The exporter produces:
 - `docs/data/refresh-logs.json` (latest result per KPI; see `docs/logs.html`)
 - `docs/refresh-history/index.json` and one JSON log snapshot per workflow run
 - `docs/data/facts.json`
-- `docs/data/kpi/KPI_01.json`, `KPI_03.json` through `KPI_18.json`, plus `KPI_16_1.json`,
+- `docs/data/kpi/KPI_01.json`, `KPI_02.json`, `KPI_03.json` through `KPI_18.json`, plus `KPI_16_1.json`,
   `KPI_21.json`, `KPI_25.json`, and `KPI_26.json`,
   and `docs/data/kpi/index.json`
 - `docs/data/Saudi_KPI_Extract.xlsx`

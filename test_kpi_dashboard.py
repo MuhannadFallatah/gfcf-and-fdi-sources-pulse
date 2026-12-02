@@ -70,6 +70,9 @@ from kpi_dashboard import (
     extract_sama_private_imports,
     extract_sama_sme_credit_facilities,
     extract_gastat_fdi,
+    extract_gastat_gfcf,
+    GASTAT_GFCF_INDEX,
+    GASTAT_GFCF_REPORT_URL,
     latest_fdi_workbook_url,
     GASTAT_KPI01_SOURCE_PAGE,
     latest_sama_bulletin_url,
@@ -659,6 +662,97 @@ class GastatFdiTests(unittest.TestCase):
         exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
         try:
             self.assertEqual(exported["KPI_01_FDI_Actual"].max_row, 43)
+        finally:
+            exported.close()
+
+
+class GastatGfcfTests(unittest.TestCase):
+    @staticmethod
+    def _payload(quarters=(("2026-Q1", 358282), ("2026-Q2", 344641))) -> dict:
+        def agg(item, value, quarter=None):
+            keys = {"EXPENDITURE_ITEMS_ENGL": item}
+            if quarter:
+                keys["YEAR_QUARTER_TIME"] = quarter
+            return {"values": {"OBSVALUE_OBSV": {"sum": value}}, "keys": keys}
+
+        aggs = [{"values": {"OBSVALUE_OBSV": {"sum": 999}}}]  # grand total
+        aggs.append(agg("Gross Fixed Capital Formation", 703000))
+        aggs.append(agg("Gross Domestic Product", 2539338))
+        for quarter, value in quarters:
+            aggs.append(agg("Gross Fixed Capital Formation", value, quarter))
+            aggs.append(agg("Gross Domestic Product", value * 3.5, quarter))
+        return {"aggs": aggs, "page": 0, "pageTotal": 1}
+
+    def test_extracts_only_the_gross_fixed_capital_formation_quarters(self) -> None:
+        facts = extract_gastat_gfcf(self._payload(), GASTAT_GFCF_REPORT_URL)
+
+        self.assertEqual([(f["Year"], f["MonthName"], f["Value"]) for f in facts], [(2026, "Q1", 358282.0), (2026, "Q2", 344641.0)])
+        self.assertEqual({f["KPI_ID"] for f in facts}, {"KPI_02"})
+        self.assertEqual({f["Unit"] for f in facts}, {"SAR million"})
+        self.assertEqual((facts[1]["PeriodStart"], facts[1]["PeriodEnd"]), ("2026-04-01", "2026-06-30"))
+        self.assertIsNone(facts[1]["Month"])
+        self.assertEqual(facts[1]["SourceURL"], GASTAT_GFCF_REPORT_URL)
+
+    def test_rejects_a_repeated_quarter_and_an_empty_response(self) -> None:
+        repeated = self._payload()
+        repeated["aggs"].append(repeated["aggs"][3])
+        with self.assertRaisesRegex(ValueError, "repeats Gross Fixed Capital Formation"):
+            extract_gastat_gfcf(repeated, GASTAT_GFCF_REPORT_URL)
+        with self.assertRaisesRegex(ValueError, "no 'Gross Fixed Capital Formation' observations"):
+            extract_gastat_gfcf({"aggs": [], "pageTotal": 1}, GASTAT_GFCF_REPORT_URL)
+        with self.assertRaisesRegex(ValueError, "paged"):
+            extract_gastat_gfcf({"aggs": [], "pageTotal": 2}, GASTAT_GFCF_REPORT_URL)
+
+    def test_metadata_registers_the_database_report(self) -> None:
+        catalog = [{"KPI_ID": "KPI_02"}]
+        sources = {}
+
+        apply_configured_source_metadata(catalog, sources)
+
+        self.assertEqual(catalog[0]["Source"], "General Authority for Statistics (GASTAT)")
+        self.assertEqual(catalog[0]["Frequency_or_TimeFrame"], "Quarterly")
+        self.assertEqual(catalog[0]["SourceURL"], GASTAT_GFCF_REPORT_URL)
+        self.assertIn(GASTAT_GFCF_REPORT_URL, catalog[0]["API_or_DataRoute"])
+        self.assertEqual(sources["KPI_02"]["ExtractedDataURL"], GASTAT_GFCF_REPORT_URL)
+
+    def test_live_refresh_requests_the_national_accounts_index(self) -> None:
+        requested = []
+
+        def fake_post(url: str, body: dict) -> dict:
+            requested.append(body["index"])
+            if body["index"] != GASTAT_GFCF_INDEX:
+                raise OSError("External source skipped in this focused refresh test.")
+            return self._payload()
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        with (
+            patch("kpi_dashboard.download_bytes", side_effect=OSError("External source skipped.")),
+            patch("kpi_dashboard.post_json", side_effect=fake_post),
+        ):
+            service._extract_live_sources("2026-12-02T10:00:00+03:00")
+
+        self.assertIn(GASTAT_GFCF_INDEX, requested)
+        self.assertEqual([f["Value"] for f in service.facts_for("KPI_02")], [358282.0, 344641.0])
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_02")
+        self.assertEqual(status["refreshStatus"], "green")
+        self.assertEqual(status["latestObservation"], "2026-06-30")
+        self.assertEqual((status["observedFrom"], status["observedTo"]), ("2026-Q1", "2026-Q2"))
+        self.assertTrue(status["liveExtractionConfigured"])
+        self.assertEqual([v["value"] for v in status["latestValues"]], [344641.0])
+
+    def test_workbook_holds_the_quarterly_history_from_2010(self) -> None:
+        facts = [fact for fact in workbook_data(WORKBOOK_PATH)["facts"] if fact["KPI_ID"] == "KPI_02"]
+        self.assertEqual(len(facts), 66)
+        self.assertEqual((facts[0]["PeriodStart"], facts[0]["Value"]), ("2010-01-01", 116618.0))
+        self.assertEqual((facts[-1]["PeriodEnd"], facts[-1]["Value"]), ("2026-06-30", 344641.0))
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_02")
+        self.assertEqual(status["observationCount"], 66)
+        self.assertEqual(status["name"], "Gross Fixed Capital Formation (GFCF) [Actual]")
+        exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
+        try:
+            self.assertEqual(exported["KPI_02_GFCF_Actual"].max_row, 67)
         finally:
             exported.close()
 
@@ -2175,13 +2269,13 @@ class MartServiceTests(unittest.TestCase):
         self.assertEqual(catalog["KPI_17"]["FactSheet"], "17_KPI")
         self.assertEqual(catalog["KPI_18"]["FactSheet"], "18_KPI")
         self.assertEqual(catalog["KPI_01"]["FactSheet"], "01_KPI")
-        self.assertNotIn("KPI_02", catalog)
+        self.assertEqual(catalog["KPI_02"]["FactSheet"], "02_KPI")
 
         source_workbook = load_workbook(WORKBOOK_PATH, read_only=True, data_only=True)
         self.assertIn("17_KPI", source_workbook.sheetnames)
         self.assertIn("18_KPI", source_workbook.sheetnames)
         self.assertIn("01_KPI", source_workbook.sheetnames)
-        self.assertNotIn("02_KPI", source_workbook.sheetnames)
+        self.assertIn("02_KPI", source_workbook.sheetnames)
         source_workbook.close()
 
         exported = load_workbook(
