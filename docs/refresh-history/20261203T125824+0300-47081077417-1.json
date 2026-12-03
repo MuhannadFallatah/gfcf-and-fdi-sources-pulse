@@ -1,0 +1,270 @@
+{
+  "run": {
+    "historyId": "47081077417-1",
+    "generatedAt": "2026-12-03T12:58:24+03:00",
+    "runId": "47081077417",
+    "runNumber": "182",
+    "attempt": "1",
+    "event": "push",
+    "summary": {
+      "kpiCount": 24,
+      "successCount": 21,
+      "pausedCount": 2,
+      "failedCount": 1
+    },
+    "url": "20261203T125824+0300-47081077417-1.json"
+  },
+  "log": {
+    "generatedAt": "2026-12-03T12:58:24+03:00",
+    "lastRefresh": "2026-12-03T12:58:25+03:00",
+    "lastError": null,
+    "summary": {
+      "kpiCount": 24,
+      "successCount": 21,
+      "pausedCount": 2,
+      "failedCount": 1
+    },
+    "entries": [
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_01",
+        "kpiName": "Foreign Direct Investment (FDI) [Actual]",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 42,
+        "latestObservation": "2026-06-30",
+        "detail": "Quarterly actual foreign direct investment flows (inflows, outflows and net flows, SAR million) from the newest GASTAT quarterly Foreign Direct Investment workbook, which covers 2023 onward. A starred quarter is preliminary and a double-starred quarter is updated data; later workbooks replace earlier values."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_02",
+        "kpiName": "Gross Fixed Capital Formation (GFCF) [Actual]",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 66,
+        "latestObservation": "2026-06-30",
+        "detail": "GASTAT database report 'Gross domestic product (GDP) at current price by expenditure approach': quarterly Gross Fixed Capital Formation (actual national accounts expenditure item), SAR million, from 2010 Q1."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_03",
+        "kpiName": "Cement sales",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 202,
+        "latestObservation": "2026-10-31",
+        "detail": "Extracted monthly total cement sales from Yamama Cement's company-level report; the latest available month is cross-checked against Argaam's Saudi-wide report."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_04",
+        "kpiName": "Private-sector bank credit (12a)",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 406,
+        "latestObservation": "2026-10-31",
+        "detail": "Extracted DataSaudi's monthly Grand Total for banks' claims on the private sector, sourced to SAMA; unit is SAR million."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_05",
+        "kpiName": "Total goods imports",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 141,
+        "latestObservation": "2026-09-30",
+        "detail": "Extracted from the GASTAT database report Imports Value by CPC2.1."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_06",
+        "kpiName": "Private-sector imports",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 812,
+        "latestObservation": "2026-10-31",
+        "detail": "Monthly Grand Total from SAMA Monthly Statistical Bulletin Tables 20 and 21 (newest bulletin workbook discovered on the SAMA page at refresh). Table 22 (by exporting countries) has no monthly data and is not loaded."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_07",
+        "kpiName": "Capital imports",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 141,
+        "latestObservation": "2026-09-30",
+        "detail": "Extracted from the GASTAT database report Imports Value by End Use (Gross Fixed Capital Formation)."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_08",
+        "kpiName": "Non-oil exports including re-exports",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 234,
+        "latestObservation": "2026-09-30",
+        "detail": "Extracted from the newest monthly GASTAT ITR workbook linked on the GASTAT goods-trade statistics page (table 1.2: national non-oil exports and re-exports as separate source-table facts), SAR million."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_09",
+        "kpiName": "Monthly average SAIBOR",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 238,
+        "latestObservation": "2026-10-31",
+        "detail": "Extracted DataSaudi's monthly Saudi Interbank Offered Rate (source: SAMA, https://www.sama.gov.sa/en-US/Statistics/Pages/MonthlyStatistics.aspx); unit is percent."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_10",
+        "kpiName": "Investment licences",
+        "status": "red",
+        "label": "Excluded by request",
+        "observationCount": 0,
+        "latestObservation": null,
+        "detail": "MISA extraction remains excluded per user instruction."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_11",
+        "kpiName": "Oil exports",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 117,
+        "latestObservation": "2026-09-30",
+        "detail": "Extracted from the newest monthly GASTAT ITR workbook linked on the GASTAT goods-trade statistics page (table 1.2: oil exports value), SAR million; starred observations are preliminary."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_12",
+        "kpiName": "Goods exports",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 141,
+        "latestObservation": "2026-09-30",
+        "detail": "Extracted from the GASTAT database report Exports Value by End Use."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_13",
+        "kpiName": "Issued building permits",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 45,
+        "latestObservation": "2026-09-30",
+        "detail": "Extracted from the newest monthly GASTAT STS workbook linked on the statistics page."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_14",
+        "kpiName": "Credit default swap (CDS) spreads",
+        "status": "paused",
+        "label": "Paused by request",
+        "observationCount": 468,
+        "latestObservation": "2026-11-16T00:00:00",
+        "detail": "Live Investing.com refresh is paused by request; previously collected daily observations are retained."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_15",
+        "kpiName": "Tadawul All Share Index (TASI)",
+        "status": "paused",
+        "label": "Paused by request",
+        "observationCount": 4967,
+        "latestObservation": "2026-11-26",
+        "detail": "Live Saudi Exchange refresh is paused by request; previously collected daily observations are retained."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_16",
+        "kpiName": "Government capital expenditure",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 39,
+        "latestObservation": "2026-09-30",
+        "detail": "Quarterly capital expenditures from DataSaudi's Public Finances series, sourced to the Ministry of Finance. Values are converted from SAR billions to SAR million."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_16_1",
+        "kpiName": "Government capital expenditure (MOF quarterly, KPI 16.1)",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 19,
+        "latestObservation": "2026-09-30",
+        "detail": "Quarterly actual capital expenditures from MOF budget-performance reports, in SAR million. Quarterly reports are available from Q1 2022; the latest published quarter is selected for each year."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_17",
+        "kpiName": "Purchasing Managers' Index (PMI)",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 207,
+        "latestObservation": "2026-10-31",
+        "detail": "Extracted from DataSaudi's public PMI monthly data endpoint; the series is attributed to Riyad Bank and links the S&P Global PMI release archive."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_18",
+        "kpiName": "Point-of-sale transactions (POS)",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 686,
+        "latestObservation": "2026-11-28",
+        "detail": "Updated the latest SAMA weekly POS reports while preserving the full previously loaded history; weekly transaction counts and values are separate observations. Source page: https://www.sama.gov.sa/en-US/Statistics/Indices/Pages/POS.aspx"
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_21",
+        "kpiName": "Business Confidence Index",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 364,
+        "latestObservation": "2026-10-31",
+        "detail": "Monthly Business Confidence Index values from Table 2 and monthly rates of change from Table 3 of the newest GASTAT publication workbook. Rates are converted from ratios to percent."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_25",
+        "kpiName": "Operating Surplus Value",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 1001,
+        "latestObservation": "2025-12-31",
+        "detail": "Annual operating surplus by economic activity and establishment size from GASTAT. API observations retain source dimensions and are unscaled because the API does not specify their unit. The 2025 national total is taken from the Structural Business Statistics 2025 summary, in thousand Saudi riyals."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_26",
+        "kpiName": "Credit Facilities to SMEs (% share)",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 34,
+        "latestObservation": "2026-06-30",
+        "detail": "Quarterly share of credit facilities provided to micro, small and medium enterprises in total credit facilities (percent), from SAMA Monthly Statistical Bulletin Table 14 (newest bulletin workbook discovered on the SAMA page at refresh); the published ratio is converted to percent. Size classes follow the SME General Authority: micro 1-5 employees or 0-3 million SAR revenue, small 6-49 or 3-40 million, medium 50-249 or 40-200 million; revenue is the primary classifier. Facilities include on- and off-balance-sheet amounts."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_27",
+        "kpiName": "Bank lending to the private sector",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 1624,
+        "latestObservation": "2026-10-31",
+        "detail": "Monthly bank lending to the private sector from DataSaudi's series sourced to Saudi Central Bank (SAMA): loans, advances and overdrafts, bills discounted, investments in private securities, and their grand total, in SAR million. The Grand Total is the same series KPI 4 reports; each month's components sum to it."
+      },
+      {
+        "timestamp": "2026-12-03T12:58:25+03:00",
+        "kpiId": "KPI_35",
+        "kpiName": "Commercial registrations (total)",
+        "status": "green",
+        "label": "Live extraction succeeded",
+        "observationCount": 11,
+        "latestObservation": "2026-09-30",
+        "detail": "Total existing commercial registrations (companies plus establishments) at the end of each quarter, read from the registrations infographic of the Ministry of Commerce Quarterly Business Sector Bulletin (PDF). The newest bulletin is discovered on the Ministry's newsletter page at refresh and merged into the retained history; each figure is accepted only when the printed total equals the companies plus establishments split. Bulletins before Q1 2024 use a different layout and are not loaded."
+      }
+    ]
+  }
+}
