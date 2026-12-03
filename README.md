@@ -102,11 +102,11 @@ KPI 1, Foreign Direct Investment (FDI) [Actual], uses the newest quarterly GASTA
 discovered at each refresh. It stores actual quarterly inflows, outflows and net flows (SAR million) as three
 fact rows per quarter (`SourceTable` identifies the measure); the newest workbook starts in 2023, a single-starred
 quarter is flagged preliminary, and the refresh rejects a quarter whose net flows do not equal inflows less outflows.
-KPI 25 uses the GASTAT annual Operating Surplus Value API by economic activity
-and employee-size class for 2010â€“2017. API values remain unscaled because the
-source does not specify their unit or scale. The 2025 national total comes from
-the Structural Business Statistics 2025 summary and is reported in thousand
-Saudi riyals; all 1,001 facts are included in the workbook's `25_KPI` sheet.
+KPI 25 holds the annual national total operating surplus in thousand Saudi riyals: 2010-2017 totals are summed
+from the GASTAT Operating Surplus Value API (economic-activity sections over the three establishment-size
+classes, each section checked against its divisions; the API does not state its unit, which is inferred from the
+published totals), and the 2025 total comes from the Structural Business Statistics 2025 summary. There are no
+values for 2018-2024; the nine facts are in the workbook's `25_KPI` sheet, with no activity or size breakdown.
 See the [GASTAT statistics page](https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038).
 KPI 26, Credit Facilities to SMEs (% Share) / Ø­Ø¬Ù… Ø§Ù„ØªØ³Ù‡ÙŠÙ„Ø§Øª Ø§Ù„Ù…Ù‚Ø¯Ù…Ø© Ù„Ù„Ù…Ù†Ø´Ø¢Øª Ø§Ù„ØµØºÙŠØ±Ø© ÙˆØ§Ù„Ù…ØªÙˆØ³Ø·Ø© ÙˆÙ…ØªÙ†Ø§Ù‡ÙŠØ© Ø§Ù„ØµØºØ±,
 uses Table 14 (sheet `14`) of the newest SAMA

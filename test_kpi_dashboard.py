@@ -1075,30 +1075,45 @@ class GastatBusinessConfidenceTests(unittest.TestCase):
 
 
 class GastatOperatingSurplusTests(unittest.TestCase):
-    def test_extracts_annual_api_facts_with_lowest_level_dimensions(self) -> None:
-        payload = {
-            "value": [
-                {
-                    "ECONOMIC_ACTIVITIES_CODE": "G",
-                    "ECONOMIC_ACTIVITIES_ENGL": "Wholesale and retail trade",
-                    "ECONOMIC_ACTIVITIES_ARAB": "تجارة الجملة والتجزئة",
-                    "EMPLOYEES_CLASS_SIZE_CODE": "2",
-                    "EMPLOYEES_CLASS_SIZE_ENGL": "(5-19) emp",
-                    "EMPLOYEES_CLASS_SIZE_ARAB": "5 - 19 مشتغل",
-                    "YEAR_TIME": 2017,
-                    "OPERATING_SURPLUS_OBSV": 120.5,
-                }
-            ]
-        }
-        facts = extract_gastat_operating_surplus(json.dumps(payload).encode("utf-8"))
+    @staticmethod
+    def _api_payload(rows) -> bytes:
+        return json.dumps({"value": [
+            {
+                "ECONOMIC_ACTIVITIES_CODE": code,
+                "ECONOMIC_ACTIVITIES_ENGL": code,
+                "ECONOMIC_ACTIVITIES_ARAB": code,
+                "EMPLOYEES_CLASS_SIZE_CODE": size,
+                "EMPLOYEES_CLASS_SIZE_ENGL": size,
+                "EMPLOYEES_CLASS_SIZE_ARAB": size,
+                "YEAR_TIME": year,
+                "OPERATING_SURPLUS_OBSV": value,
+            }
+            for code, size, year, value in rows
+        ]}).encode("utf-8")
 
-        self.assertEqual(len(facts), 1)
-        fact = facts[0]
-        self.assertEqual((fact["KPI_ID"], fact["Year"], fact["MonthName"]), ("KPI_25", 2017, "Annual"))
+    def test_sums_sections_over_size_classes_into_one_annual_total(self) -> None:
+        payload = self._api_payload([
+            ("A", "1", 2017, 10.0), ("A", "2", 2017, 20.0), ("B", "1", 2017, 30.0), ("B", "2", 2017, 40.5),
+            ("A01", "1", 2017, 4.0), ("A02", "1", 2017, 6.0),
+            ("TOT", "1", 2017, 10.0), ("TOT", "1", 2017, 30.0),
+            ("A", "1", 2016, 1.0), ("A", "2", 2016, 2.0), ("B", "1", 2016, 3.0), ("B", "2", 2016, 4.0),
+        ])
+        facts = extract_gastat_operating_surplus(payload)
+
+        self.assertEqual([(fact["Year"], fact["Value"]) for fact in facts], [(2016, 10.0), (2017, 100.5)])
+        fact = facts[-1]
+        self.assertEqual((fact["KPI_ID"], fact["MonthName"], fact["Unit"]), ("KPI_25", "Annual", "thousand SR"))
         self.assertEqual((fact["PeriodStart"], fact["PeriodEnd"]), ("2017-01-01", "2017-12-31"))
-        self.assertEqual(fact["EconomicActivityCode"], "G")
-        self.assertEqual(fact["EmployeeSizeClassCode"], "2")
-        self.assertEqual(fact["Unit"], "GASTAT source units (scale not specified)")
+        self.assertFalse(any("EconomicActivity" in key or "EmployeeSize" in key for key in fact))
+
+    def test_rejects_an_incomplete_or_inconsistent_response(self) -> None:
+        complete = [("A", "1", 2017, 10.0), ("A", "2", 2017, 20.0), ("B", "1", 2017, 30.0), ("B", "2", 2017, 40.0)]
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            extract_gastat_operating_surplus(self._api_payload(complete[:-1]))
+        with self.assertRaisesRegex(ValueError, "do not sum to the section value"):
+            extract_gastat_operating_surplus(self._api_payload([*complete, ("A01", "1", 2017, 4.0)]))
+        with self.assertRaisesRegex(ValueError, "repeats"):
+            extract_gastat_operating_surplus(self._api_payload([*complete, ("A", "1", 2017, 10.0)]))
 
     def test_extracts_2025_total_and_published_unit_from_report(self) -> None:
         workbook = Workbook()
@@ -1156,22 +1171,25 @@ class GastatOperatingSurplusTests(unittest.TestCase):
         data = workbook_data(WORKBOOK_PATH)
         facts = [fact for fact in data["facts"] if fact["KPI_ID"] == "KPI_25"]
         report_fact = next(fact for fact in facts if fact["Year"] == 2025)
-        self.assertEqual(len(facts), 1001)
+        self.assertEqual(len(facts), 9)
+        self.assertEqual([fact["Year"] for fact in facts], [*range(2010, 2018), 2025])
+        self.assertEqual({fact["Unit"] for fact in facts}, {"thousand SR"})
+        self.assertEqual(facts[0]["Value"], 1375458764.0)
         self.assertEqual(report_fact["Value"], 2542193135.010106)
         self.assertEqual(report_fact["Unit"], "thousand SR")
 
         service = MartService(WORKBOOK_PATH, refresh_minutes=60)
         status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_25")
         self.assertEqual(status["frequency"], "Yearly")
-        self.assertEqual(status["observationCount"], 1001)
+        self.assertEqual(status["observationCount"], 9)
         self.assertEqual(status["latestObservation"], "2025-12-31")
 
         exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
         try:
             sheet = exported["KPI_25_Operating_Surplus"]
             headers = [cell.value for cell in sheet[1]]
-            self.assertIn("EconomicActivityCode", headers)
-            self.assertIn("EmployeeSizeClassCode", headers)
+            self.assertNotIn("EconomicActivityCode", headers)
+            self.assertNotIn("EmployeeSizeClassCode", headers)
             self.assertEqual(sheet.max_row, len(facts) + 1)
         finally:
             exported.close()
@@ -1772,7 +1790,7 @@ class MOFCapexTests(unittest.TestCase):
         source_workbook = load_workbook(WORKBOOK_PATH, data_only=True)
         self.assertEqual(
             source_workbook["Fact_All"].tables["T_FactAll"].ref,
-            f"A1:Z{source_workbook['Fact_All'].max_row}",
+            f"A1:T{source_workbook['Fact_All'].max_row}",
         )
         self.assertEqual(source_workbook["16_1_KPI"].max_row, 20)
         source_workbook.close()

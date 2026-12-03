@@ -99,7 +99,8 @@ GASTAT_KPI01_NOTE = (
 GASTAT_KPI25_SOURCE_PAGE = (
     "https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038"
 )
-GASTAT_KPI25_API_URL = "https://api.stats.gov.sa/v1/stats/DPV_IB_YEAR_EFIB010205"
+# The API returns only 1,000 rows unless a larger $top is requested.
+GASTAT_KPI25_API_URL = "https://api.stats.gov.sa/v1/stats/DPV_IB_YEAR_EFIB010205?$top=5000"
 GASTAT_KPI25_REPORT_URL = (
     "https://www.stats.gov.sa/documents/20117/2435267/%E2%80%8F%E2%80%8FStructural+Business+Statistics+2025.xlsx/"
     "6c6609ae-b647-f9e5-1020-2ac83f62eb12?t=1793201777881"
@@ -123,9 +124,10 @@ GASTAT_BCI_NOTE = (
     "of the newest GASTAT publication workbook. Rates are converted from ratios to percent."
 )
 GASTAT_KPI25_NOTE = (
-    "Annual operating surplus by economic activity and establishment size from GASTAT. API observations "
-    "retain source dimensions and are unscaled because the API does not specify their unit. The 2025 "
-    "national total is taken from the Structural Business Statistics 2025 summary, in thousand Saudi riyals."
+    "Annual national total operating surplus in thousand Saudi riyals. 2010-2017 totals are the sum of the GASTAT "
+    "API's economic-activity sections over the three establishment-size classes (each section is checked against "
+    "its divisions); the API does not state its unit, but its scale matches the published totals. The 2025 total is "
+    "taken from the Structural Business Statistics 2025 summary."
 )
 KPI08_ITR_NOTE = (
     "Extracted from the newest monthly GASTAT ITR workbook linked on the GASTAT goods-trade statistics page "
@@ -298,12 +300,6 @@ FACT_HEADERS = (
     "VolumeTraded",
     "TurnoverSAR",
     "TradeCount",
-    "EconomicActivityCode",
-    "EconomicActivityNameEnglish",
-    "EconomicActivityNameArabic",
-    "EmployeeSizeClassCode",
-    "EmployeeSizeClassEnglish",
-    "EmployeeSizeClassArabic",
 )
 FACT_EXPORT_HEADERS = (*FACT_HEADERS[:2], "KPI_Name", *FACT_HEADERS[2:])
 BEC_CODES = {"112", "212", "312", "412", "512", "612", "712", "812"}
@@ -618,7 +614,8 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             "Access_Caveat": (
                 "Quarterly MOF budget-performance reports are available from Q1 2022; earlier quarters are not included."
                 if kpi_id == "KPI_16_1" else
-                "The GASTAT API does not declare the value unit or scale; its values are retained unscaled."
+                "The GASTAT API does not declare its unit; thousand SR is inferred from the published totals. "
+                "No totals are available for 2018-2024."
                 if kpi_id == "KPI_25" else
                 "Bulletins before Q1 2024 use a different layout and are not loaded."
                 if kpi_id == "KPI_35" else None
@@ -1270,12 +1267,6 @@ def make_fact(
         "VolumeTraded": None,
         "TurnoverSAR": None,
         "TradeCount": None,
-        "EconomicActivityCode": None,
-        "EconomicActivityNameEnglish": None,
-        "EconomicActivityNameArabic": None,
-        "EmployeeSizeClassCode": None,
-        "EmployeeSizeClassEnglish": None,
-        "EmployeeSizeClassArabic": None,
     }
 
 
@@ -1309,63 +1300,72 @@ def extract_gastat_operating_surplus(
     if not isinstance(rows, list) or not rows:
         raise ValueError("GASTAT operating-surplus response contains no observations.")
 
-    facts: list[dict[str, Any]] = []
-    seen: set[tuple[int, str, str]] = set()
+    values: dict[tuple[int, str, str], float] = {}
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("GASTAT operating-surplus response contains an invalid observation.")
         year = row.get("YEAR_TIME")
-        activity_code = row.get("ECONOMIC_ACTIVITIES_CODE")
-        activity_en = row.get("ECONOMIC_ACTIVITIES_ENGL")
-        activity_ar = row.get("ECONOMIC_ACTIVITIES_ARAB")
-        size_code = row.get("EMPLOYEES_CLASS_SIZE_CODE")
-        size_en = row.get("EMPLOYEES_CLASS_SIZE_ENGL")
-        size_ar = row.get("EMPLOYEES_CLASS_SIZE_ARAB")
+        activity = row.get("ECONOMIC_ACTIVITIES_CODE")
+        size = row.get("EMPLOYEES_CLASS_SIZE_CODE")
         value = row.get("OPERATING_SURPLUS_OBSV")
         if isinstance(year, bool) or not isinstance(year, int) or not 1900 <= year <= 2200:
             raise ValueError(f"GASTAT operating-surplus response has an invalid year: {year!r}.")
-        if not all(isinstance(item, str) and item.strip() for item in (
-            activity_code, activity_en, activity_ar, size_code, size_en, size_ar
-        )):
+        if not all(isinstance(item, str) and item.strip() for item in (activity, size)):
             raise ValueError(f"GASTAT operating-surplus response has invalid dimensions for {year}.")
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
             raise ValueError(
                 f"GASTAT operating-surplus response has an invalid value for {year}, "
-                f"activity {activity_code!r}, size {size_code!r}."
+                f"activity {activity!r}, size {size!r}."
             )
-        key = (year, activity_code, size_code)
-        if key in seen:
+        activity, size = activity.strip(), size.strip()
+        # The API's "TOT" rows repeat the section values instead of giving a national total.
+        if activity == "TOT":
+            continue
+        key = (year, size, activity)
+        if key in values:
             raise ValueError(
-                f"GASTAT operating-surplus response repeats {year}, "
-                f"activity {activity_code!r}, size {size_code!r}."
+                f"GASTAT operating-surplus response repeats {year}, activity {activity!r}, size {size!r}."
             )
-        seen.add(key)
-        fact = make_annual_fact(
+        values[key] = float(value)
+
+    sections = sorted({activity for _, _, activity in values if len(activity) == 1})
+    sizes = sorted({size for _, size, _ in values})
+    if not sections:
+        raise ValueError("GASTAT operating-surplus response contains no economic-activity sections.")
+    division_sums: dict[tuple[int, str, str], float] = {}
+    for (year, size, activity), value in values.items():
+        if len(activity) > 1:
+            key = (year, size, activity[0])
+            division_sums[key] = division_sums.get(key, 0.0) + value
+
+    facts: list[dict[str, Any]] = []
+    for year in sorted({year for year, _, _ in values}):
+        total = 0.0
+        for size in sizes:
+            for section in sections:
+                value = values.get((year, size, section))
+                if value is None:
+                    raise ValueError(
+                        f"GASTAT operating-surplus response is incomplete: no section {section!r}, "
+                        f"size {size!r} value for {year}."
+                    )
+                divisions = division_sums.get((year, size, section))
+                if divisions is not None and abs(divisions - value) > max(1.0, abs(value) * 1e-9):
+                    raise ValueError(
+                        f"GASTAT operating-surplus divisions for {year}, section {section!r}, size {size!r} "
+                        "do not sum to the section value."
+                    )
+                total += value
+        facts.append(make_annual_fact(
             "KPI_25",
             year,
-            float(value),
-            "GASTAT source units (scale not specified)",
-            "GASTAT Annual Operating Surplus by Economic Activity and Establishment Size",
+            total,
+            "thousand SR",
+            "GASTAT Annual Operating Surplus - Total (sum of economic-activity sections and size classes)",
             source_url,
             GASTAT_KPI25_NOTE,
-        )
-        fact.update({
-            "EconomicActivityCode": activity_code.strip(),
-            "EconomicActivityNameEnglish": activity_en.strip(),
-            "EconomicActivityNameArabic": activity_ar.strip(),
-            "EmployeeSizeClassCode": size_code.strip(),
-            "EmployeeSizeClassEnglish": size_en.strip(),
-            "EmployeeSizeClassArabic": size_ar.strip(),
-        })
-        facts.append(fact)
-    return sorted(
-        facts,
-        key=lambda fact: (
-            fact["Year"],
-            fact["EconomicActivityCode"],
-            fact["EmployeeSizeClassCode"],
-        ),
-    )
+        ))
+    return facts
 
 
 def extract_gastat_operating_surplus_report(
