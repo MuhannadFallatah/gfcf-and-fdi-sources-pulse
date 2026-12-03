@@ -157,7 +157,7 @@ class TasiApiSnapshotTests(unittest.TestCase):
 
 
 class TasiInitialBaselineTests(unittest.TestCase):
-    def test_metadata_registers_the_live_daily_exchange_source(self) -> None:
+    def test_metadata_registers_the_paused_daily_exchange_source(self) -> None:
         catalog = [{"KPI_ID": "KPI_15"}]
         sources = {}
 
@@ -165,7 +165,7 @@ class TasiInitialBaselineTests(unittest.TestCase):
 
         self.assertEqual(catalog[0]["Source"], "Saudi Exchange")
         self.assertEqual(catalog[0]["Frequency_or_TimeFrame"], "Daily")
-        self.assertEqual(catalog[0]["ExtractionStatus"], "Live daily report extraction configured")
+        self.assertEqual(catalog[0]["ExtractionStatus"], "Refresh paused by request")
         self.assertEqual(sources["KPI_15"]["PrimarySourceURL"], SAUDI_EXCHANGE_TASI_API_URL)
 
     def test_daily_initial_load_covers_full_source_history(self) -> None:
@@ -181,25 +181,29 @@ class TasiInitialBaselineTests(unittest.TestCase):
         self.assertTrue(all(fact["Value"] == fact["Close"] for fact in rows))
         self.assertTrue(all(fact["Unit"] == "index points" for fact in rows))
 
-    def test_failed_live_refresh_preserves_daily_baseline(self) -> None:
+    def test_live_refresh_skips_the_exchange_and_retains_the_daily_baseline(self) -> None:
         service = MartService(WORKBOOK_PATH, 1440)
         with (
-            patch("kpi_dashboard.download_bytes", side_effect=OSError("source unavailable")),
-            patch("kpi_dashboard.download_saudi_exchange_tasi_api", side_effect=OSError("source unavailable")),
-            patch("kpi_dashboard.download_saudi_exchange_tasi_page", side_effect=OSError("source unavailable")),
+            patch("kpi_dashboard.download_bytes", side_effect=OSError("source unavailable")) as download,
+            patch("kpi_dashboard.download_saudi_exchange_tasi_api") as api,
+            patch("kpi_dashboard.download_saudi_exchange_tasi_page") as page,
             patch("kpi_dashboard.post_json", side_effect=OSError("source unavailable")),
         ):
             result = service.refresh(live=True)
 
         self.assertTrue(result["ok"])
+        api.assert_not_called()
+        page.assert_not_called()
+        self.assertFalse(any("KPI_15" in call.args[0] for call in download.call_args_list))
         rows = service.facts_for("KPI_15")
         self.assertEqual(len(rows), 4958)
         self.assertEqual(rows[0]["PeriodStart"][:10], "2007-01-06")
         self.assertEqual(rows[-1]["PeriodStart"][:10], "2026-11-15")
         kpi = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_15")
-        self.assertEqual(kpi["refreshLabel"], "Live extraction failed")
-        self.assertEqual(kpi["refreshStatus"], "red")
-        self.assertTrue(kpi["liveExtractionConfigured"])
+        self.assertEqual(kpi["refreshLabel"], "Paused by request")
+        self.assertEqual(kpi["refreshStatus"], "paused")
+        self.assertEqual(kpi["observationCount"], 4958)
+        self.assertFalse(kpi["liveExtractionConfigured"])
 
     def test_extracts_recent_final_closes_from_the_exchange_page(self) -> None:
         payload = [
@@ -261,64 +265,6 @@ class TasiInitialBaselineTests(unittest.TestCase):
 
         self.assertEqual([row["PeriodStart"] for row in rows], ["2007-01-06", "2026-11-16"])
         self.assertEqual(rows[-1]["Value"], 10264.36)
-
-    def test_live_refresh_updates_and_retains_daily_tasi_history(self) -> None:
-        service = MartService(WORKBOOK_PATH, 1440)
-        prior = dict(next(
-            row for row in service.facts_for("KPI_15")
-            if row["PeriodStart"].startswith("2026-11-15")
-        ))
-        prior["PeriodStart"] = prior["PeriodEnd"] = "2026-11-16"
-        prior["MonthName"] = "Nov 16"
-        prior["Value"] = prior["Close"] = 10264.36
-        page_rows = [
-            {
-                "transactionDate": "2026/11/17",
-                "todaysOpen": "10,189.07",
-                "highPrice": "10,267.23",
-                "lowPrice": "10,168.19",
-                "previousClosePrice": "10,253.20",
-                "volumeTraded": "176,165,508",
-                "turnOver": "3,519,910,014.08",
-                "noOfTrades": "350,177",
-            },
-            {
-                "transactionDate": "2026/11/16",
-                "todaysOpen": "10,252.96",
-                "highPrice": "10,293.34",
-                "lowPrice": "10,199.07",
-                "previousClosePrice": "10,264.36",
-                "volumeTraded": "207,854,420",
-                "turnOver": "3,627,278,888.47",
-                "noOfTrades": "406,630",
-            },
-        ]
-        page = (
-            '<option value="M:TASI" selected="selected">TASI</option>'
-            f'<script>populateDataTable(JSON.stringify({json.dumps(page_rows)}), "perfSummary");</script>'
-        ).encode("utf-8")
-
-        def published_or_unavailable(url: str) -> bytes:
-            if url.startswith(PUBLISHED_KPI_URL.format(kpi_id="KPI_15")):
-                return json.dumps({"data": [prior]}).encode("utf-8")
-            raise OSError("provider unavailable")
-
-        with (
-            patch("kpi_dashboard.download_saudi_exchange_tasi_api", side_effect=OSError("API unavailable")),
-            patch("kpi_dashboard.download_saudi_exchange_tasi_page", return_value=page),
-            patch("kpi_dashboard.download_bytes", side_effect=published_or_unavailable),
-            patch("kpi_dashboard.post_json", side_effect=OSError("provider unavailable")),
-        ):
-            result = service.refresh(live=True)
-
-        rows = service.facts_for("KPI_15")
-        kpi = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_15")
-        self.assertTrue(result["ok"])
-        self.assertEqual(kpi["refreshStatus"], "green")
-        self.assertEqual(len(rows), 4960)
-        self.assertEqual(rows[0]["PeriodStart"], "2007-01-06")
-        self.assertEqual(rows[-1]["PeriodStart"], "2026-11-17")
-        self.assertEqual(rows[-1]["Close"], 10253.2)
 
 
 class PausedKpi14RefreshTests(unittest.TestCase):

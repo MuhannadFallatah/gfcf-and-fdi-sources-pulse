@@ -202,6 +202,18 @@ MOF_CAPEX_NOTE = (
 )
 INVESTING_CDS_URL = "https://www.investing.com/rates-bonds/saudi-arabia-cds-5-year-usd-historical-data"
 INVESTING_CDS_PAGE = "https://www.investing.com/rates-bonds/saudi-arabia-cds-5-year-usd"
+# KPIs whose live refresh is paused by request; their retained observations stay published.
+PAUSED_KPI_IDS = {"KPI_14", "KPI_15"}
+PAUSED_KPI_NOTES = {
+    "KPI_14": (
+        "Live Investing.com refresh is paused by request; "
+        "previously collected daily observations are retained."
+    ),
+    "KPI_15": (
+        "Live Saudi Exchange refresh is paused by request; "
+        "previously collected daily observations are retained."
+    ),
+}
 PUBLISHED_KPI_URL = "https://muhannadfallatah.github.io/gfcf-and-fdi-sources-pulse/data/kpi/{kpi_id}.json"
 DATASAUDI_PMI_URL = (
     "https://api.datasaudi.sa/tesseract/data.jsonrecords"
@@ -585,8 +597,8 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
         elif kpi_id == "KPI_15":
             url = SAUDI_EXCHANGE_TASI_API_URL
             source_page_url = SAUDI_EXCHANGE_TASI_API_URL
-            route = "Saudi Exchange RefreshTradeDetailsServlet API for post-close daily TASI values; Historical Reports page is the fallback"
-            note = TASI_API_REFRESH_NOTE
+            route = "Saudi Exchange daily TASI close; refresh paused by request"
+            note = PAUSED_KPI_NOTES["KPI_15"]
         elif kpi_id == "KPI_14":
             url = INVESTING_CDS_PAGE
             source_page_url = INVESTING_CDS_PAGE
@@ -673,8 +685,8 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             item.update({
                 "Source": "Saudi Exchange",
                 "Frequency_or_TimeFrame": "Daily",
-                "APIMatchStatus": "Verified official report page",
-                "ExtractionStatus": "Live daily report extraction configured",
+                "APIMatchStatus": "Source identified; automated refresh paused",
+                "ExtractionStatus": "Refresh paused by request",
             })
         if kpi_id == "KPI_14":
             item.update({
@@ -694,8 +706,7 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 else "Live API and publication extraction configured" if kpi_id == "KPI_25"
                 else "Live workbook extraction configured" if kpi_id in {"KPI_01", "KPI_26"}
                 else "Live PDF extraction configured" if kpi_id == "KPI_35"
-                else "Live daily report extraction configured" if kpi_id == "KPI_15"
-                else "Refresh paused by request" if kpi_id == "KPI_14"
+                else "Refresh paused by request" if kpi_id in PAUSED_KPI_IDS
                 else "Extracted"
             ),
             "ExtractionNote": note,
@@ -2687,7 +2698,7 @@ class MartService:
                 for item in data["catalog"]:
                     kpi_id = item["KPI_ID"]
                     excluded = kpi_id == "KPI_10"
-                    paused = kpi_id == "KPI_14"
+                    paused = kpi_id in PAUSED_KPI_IDS
                     has_data = counts.get(kpi_id, 0) > 0
                     self._refresh_states[kpi_id] = {
                         "status": "paused" if paused else "green" if has_data and not excluded else "red",
@@ -2702,7 +2713,7 @@ class MartService:
                             else "No observations loaded"
                         ),
                         "note": (
-                            "Live Investing.com refresh is paused by request; retained observations remain available."
+                            PAUSED_KPI_NOTES[kpi_id]
                             if paused
                             else "Live provider extraction has not run yet."
                         ),
@@ -2823,51 +2834,52 @@ class MartService:
         except (OSError, ValueError, KeyError, IndexError) as error:
             errors["KPI_16_1"] = str(error)
 
-        try:
-            previous = json.loads(
-                download_bytes(
-                    PUBLISHED_KPI_URL.format(kpi_id="KPI_15") + f"?t={int(time.time())}"
-                )
-            )
-            if not isinstance(previous, dict) or not isinstance(previous.get("data"), list):
-                raise ValueError("Published KPI 15 history has an invalid data format.")
-            published_history = previous["data"]
-            if not any(
-                isinstance(fact, dict) and fact.get("KPI_ID") == "KPI_15"
-                for fact in published_history
-            ):
-                raise ValueError("Published KPI 15 history contains no daily observations.")
-            known_history = merge_tasi_history(existing_facts, published_history)
-            api_note = None
+        if "KPI_15" not in PAUSED_KPI_IDS:
             try:
-                recent_tasi, api_note = extract_saudi_exchange_tasi_api(
-                    download_saudi_exchange_tasi_api(),
-                    datetime.now(timezone(timedelta(hours=3))),
-                    known_history,
+                previous = json.loads(
+                    download_bytes(
+                        PUBLISHED_KPI_URL.format(kpi_id="KPI_15") + f"?t={int(time.time())}"
+                    )
                 )
-            except (OSError, ValueError, KeyError, IndexError) as api_error:
+                if not isinstance(previous, dict) or not isinstance(previous.get("data"), list):
+                    raise ValueError("Published KPI 15 history has an invalid data format.")
+                published_history = previous["data"]
+                if not any(
+                    isinstance(fact, dict) and fact.get("KPI_ID") == "KPI_15"
+                    for fact in published_history
+                ):
+                    raise ValueError("Published KPI 15 history contains no daily observations.")
+                known_history = merge_tasi_history(existing_facts, published_history)
+                api_note = None
                 try:
-                    recent_tasi = extract_saudi_exchange_tasi(download_saudi_exchange_tasi_page())
-                except (OSError, ValueError, KeyError, IndexError) as page_error:
-                    raise OSError(
-                        f"Saudi Exchange API failed ({api_error}); Historical Reports fallback failed ({page_error})."
-                    ) from page_error
-            extracted["KPI_15"] = merge_tasi_history(
-                existing_facts,
-                published_history,
-                recent_tasi,
-            )
-            if recent_tasi:
-                latest_tasi = recent_tasi[-1]
-                notes["KPI_15"] = (
-                    f"Updated {len(recent_tasi)} recent daily closes from the Saudi Exchange; "
-                    f"latest final close is {latest_tasi['Value']} index points on {latest_tasi['PeriodEnd']}. "
-                    "Existing daily history was retained."
+                    recent_tasi, api_note = extract_saudi_exchange_tasi_api(
+                        download_saudi_exchange_tasi_api(),
+                        datetime.now(timezone(timedelta(hours=3))),
+                        known_history,
+                    )
+                except (OSError, ValueError, KeyError, IndexError) as api_error:
+                    try:
+                        recent_tasi = extract_saudi_exchange_tasi(download_saudi_exchange_tasi_page())
+                    except (OSError, ValueError, KeyError, IndexError) as page_error:
+                        raise OSError(
+                            f"Saudi Exchange API failed ({api_error}); Historical Reports fallback failed ({page_error})."
+                        ) from page_error
+                extracted["KPI_15"] = merge_tasi_history(
+                    existing_facts,
+                    published_history,
+                    recent_tasi,
                 )
-            else:
-                notes["KPI_15"] = api_note or "Saudi Exchange API was checked; existing daily history was retained."
-        except (OSError, ValueError, KeyError, IndexError) as error:
-            errors["KPI_15"] = str(error)
+                if recent_tasi:
+                    latest_tasi = recent_tasi[-1]
+                    notes["KPI_15"] = (
+                        f"Updated {len(recent_tasi)} recent daily closes from the Saudi Exchange; "
+                        f"latest final close is {latest_tasi['Value']} index points on {latest_tasi['PeriodEnd']}. "
+                        "Existing daily history was retained."
+                    )
+                else:
+                    notes["KPI_15"] = api_note or "Saudi Exchange API was checked; existing daily history was retained."
+            except (OSError, ValueError, KeyError, IndexError) as error:
+                errors["KPI_15"] = str(error)
 
         try:
             report_urls = sama_pos_report_urls(fetch, full_history=full_kpi18_history)
@@ -3160,14 +3172,11 @@ class MartService:
                         "note": "MISA extraction remains excluded per user instruction.",
                         "checkedAt": timestamp,
                     }
-                elif kpi_id == "KPI_14":
+                elif kpi_id in PAUSED_KPI_IDS:
                     self._refresh_states[kpi_id] = {
                         "status": "paused",
                         "label": "Paused by request",
-                        "note": (
-                            "Live Investing.com refresh is paused by request; "
-                            "previously collected daily observations are retained."
-                        ),
+                        "note": PAUSED_KPI_NOTES[kpi_id],
                         "checkedAt": timestamp,
                     }
                 elif kpi_id in errors:
@@ -3278,7 +3287,7 @@ class MartService:
                     "sourceAccessStatus": source.get("ExtractionStatus"),
                     "liveExtractionConfigured": kpi_id in {
                         "KPI_01", "KPI_02", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
-                        "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
+                        "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_16", "KPI_16_1", "KPI_21",
                         "KPI_25", "KPI_26", "KPI_27", "KPI_35"
                     },
                 }
@@ -3301,8 +3310,8 @@ class MartService:
                 "Business Confidence Index workbook for KPI 21 from their "
                 "GASTAT statistics pages, and uses DataSaudi's Ministry of Finance "
                 "quarterly capital-expenditure series for KPI 16 and the separate quarterly MOF "
-                "budget-performance reports for KPI 16.1. KPI 15 updates recent final daily closes from the "
-                "Saudi Exchange Historical Reports page and merges them into its retained daily history. "
+                "budget-performance reports for KPI 16.1. "
+                "KPI 15 live refresh is paused by request; its daily TASI history remains available. "
                 "KPI 25 uses GASTAT's annual operating-surplus API and the national total from the 2025 "
                 "Structural Business Statistics publication. "
                 "KPI 27 reads DataSaudi's monthly bank-lending series (loans, bills discounted, private securities and total). "
@@ -3313,7 +3322,7 @@ class MartService:
                 "Monthly Statistical Bulletin workbook. "
                 "KPI 35 reads the total number of existing commercial registrations from the newest Ministry of "
                 "Commerce quarterly business-sector bulletin (PDF). "
-                "KPI 14 live refresh is paused by request; its existing observations remain available. "
+                "KPI 14 live refresh is also paused by request; its existing observations remain available. "
                 "Other KPIs need verified provider-specific connectors."
             ),
             "factCount": len(facts),

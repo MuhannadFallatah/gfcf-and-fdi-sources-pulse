@@ -55,7 +55,7 @@ tenor is not specified by the source), and KPI 14 (Investing.com daily Saudi
 user-provided CSV covering 2025-01-01 through 2026-11-04. Live KPI 14 refresh
 is paused by request; the existing 468 observations, including the latest
 67.61 bps close dated 2026-11-16, remain available and are not replaced or
-deleted), and KPI 15 (daily TASI closes, initially loaded from the Saudi Exchange Historical Reports page, covering 2007-01-06 through 2026-11-15). Daily refreshes query the Saudi Exchange RefreshTradeDetailsServlet after market close, verify its previous close against retained history, skip intraday/weekend values, and fall back to the Historical Reports page if the API is unavailable.
+deleted), and KPI 15 (daily TASI closes, initially loaded from the Saudi Exchange Historical Reports page, covering 2007-01-06 through 2026-11-15). Live KPI 15 refresh is paused by request; the retained daily history remains available and is not replaced or deleted.
 KPIs 05, 07 and 12 use GASTAT monthly trade database reports. KPIs 08 and 11
 use the newest monthly ITR workbook linked on GASTAT's [monthly goods-trade
 statistics page](https://www.stats.gov.sa/ar/statistics-tabs?tab=436312&category=123481).
@@ -130,7 +130,7 @@ Other KPIs appear in the status table as unavailable until their source routes
 and access are verified. KPI 10 (MISA) remains excluded by instruction.
 Green indicates a configured extraction succeeded; amber indicates an
 intentional pause; red indicates a failed or unavailable connector, no data,
-or intentional exclusion. KPI 14's pause does not remove its retained facts.
+or intentional exclusion. The pauses of KPI 14 and KPI 15 do not remove their retained facts.
 Check observation
 dates; success does not imply that the source has published a newer period.
 DataSaudi's PMI feed provides monthly values from August 2009. Confirm
