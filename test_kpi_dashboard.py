@@ -77,6 +77,8 @@ from kpi_dashboard import (
     MC_NEWSLETTER_PAGE,
     DATASAUDI_PRIVATE_LENDING_URL,
     extract_gastat_gfcf,
+    extract_gastat_savings_rate,
+    GASTAT_KPI28_SOURCE_PAGE,
     GASTAT_GFCF_INDEX,
     GASTAT_GFCF_REPORT_URL,
     latest_fdi_workbook_url,
@@ -705,6 +707,106 @@ class GastatGfcfTests(unittest.TestCase):
         exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
         try:
             self.assertEqual(exported["KPI_02_GFCF_Actual"].max_row, 67)
+        finally:
+            exported.close()
+
+
+class GastatSavingsRateTests(unittest.TestCase):
+    ITEMS = (
+        "Gross Domestic Product", "Gross Final Consumption Expenditure",
+        "Govt. Final Consumption Expenditure", "Private Final Consumption Expenditure",
+    )
+
+    @classmethod
+    def _payload(cls, quarters=(("2026-Q1", 1000.0, 600.0, 200.0, 400.0), ("2026-Q2", 2000.0, 1500.0, 500.0, 1000.0))) -> dict:
+        def agg(item, value, quarter=None):
+            keys = {"EXPENDITURE_ITEMS_ENGL": item}
+            if quarter:
+                keys["YEAR_QUARTER_TIME"] = quarter
+            return {"values": {"OBSVALUE_OBSV": {"sum": value}}, "keys": keys}
+
+        aggs = [{"values": {"OBSVALUE_OBSV": {"sum": 999}}}, agg("Gross Domestic Product", 5000.0)]
+        aggs.append(agg("Gross Fixed Capital Formation", 1.0, "2026-Q1"))
+        for quarter, gdp, consumption, government, private in quarters:
+            for item, value in zip(cls.ITEMS, (gdp, consumption, government, private)):
+                aggs.append(agg(item, value, quarter))
+        return {"aggs": aggs, "page": 0, "pageTotal": 1}
+
+    def test_calculates_the_quarterly_rate_from_gdp_and_final_consumption(self) -> None:
+        facts = extract_gastat_savings_rate(self._payload(), GASTAT_GFCF_REPORT_URL)
+
+        self.assertEqual([(f["Year"], f["MonthName"], f["Value"]) for f in facts], [(2026, "Q1", 40.0), (2026, "Q2", 25.0)])
+        self.assertEqual({(f["KPI_ID"], f["Unit"]) for f in facts}, {("KPI_28", "percent")})
+        self.assertEqual((facts[1]["PeriodStart"], facts[1]["PeriodEnd"]), ("2026-04-01", "2026-06-30"))
+        self.assertIsNone(facts[1]["Month"])
+
+    def test_rejects_unreconciled_missing_and_repeated_data(self) -> None:
+        bad = self._payload((("2026-Q1", 1000.0, 600.0, 200.0, 300.0),))
+        with self.assertRaisesRegex(ValueError, "do not sum to the total"):
+            extract_gastat_savings_rate(bad, GASTAT_GFCF_REPORT_URL)
+        missing = self._payload()
+        missing["aggs"] = [a for a in missing["aggs"] if (a.get("keys") or {}).get("EXPENDITURE_ITEMS_ENGL") != "Govt. Final Consumption Expenditure"]
+        with self.assertRaisesRegex(ValueError, "final consumption is missing"):
+            extract_gastat_savings_rate(missing, GASTAT_GFCF_REPORT_URL)
+        repeated = self._payload()
+        repeated["aggs"].append(repeated["aggs"][3])
+        with self.assertRaisesRegex(ValueError, "repeats"):
+            extract_gastat_savings_rate(repeated, GASTAT_GFCF_REPORT_URL)
+        with self.assertRaisesRegex(ValueError, "no 'Gross Domestic Product' observations"):
+            extract_gastat_savings_rate({"aggs": [], "pageTotal": 1}, GASTAT_GFCF_REPORT_URL)
+
+    def test_metadata_points_to_the_statistics_page_and_the_report(self) -> None:
+        catalog = [{"KPI_ID": "KPI_28"}]
+        sources = {}
+        apply_configured_source_metadata(catalog, sources)
+
+        self.assertEqual(catalog[0]["SourceURL"], GASTAT_KPI28_SOURCE_PAGE)
+        self.assertEqual(catalog[0]["Frequency_or_TimeFrame"], "Quarterly")
+        self.assertIn(GASTAT_GFCF_REPORT_URL, catalog[0]["API_or_DataRoute"])
+        self.assertEqual(sources["KPI_28"]["ExtractedDataURL"], GASTAT_GFCF_REPORT_URL)
+
+    def test_live_refresh_shares_one_report_download_with_kpi_2(self) -> None:
+        requested = []
+
+        def fake_post(url: str, body: dict) -> dict:
+            requested.append(body["index"])
+            if body["index"] != GASTAT_GFCF_INDEX:
+                raise OSError("External source skipped in this focused refresh test.")
+            payload = self._payload()
+            payload["aggs"].append({
+                "values": {"OBSVALUE_OBSV": {"sum": 300.0}},
+                "keys": {"EXPENDITURE_ITEMS_ENGL": "Gross Fixed Capital Formation", "YEAR_QUARTER_TIME": "2026-Q2"},
+            })
+            return payload
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        with (
+            patch("kpi_dashboard.download_bytes", side_effect=OSError("External source skipped.")),
+            patch("kpi_dashboard.post_json", side_effect=fake_post),
+        ):
+            service._extract_live_sources("2026-12-03T10:00:00+03:00")
+
+        self.assertEqual(requested.count(GASTAT_GFCF_INDEX), 1)
+        self.assertEqual([f["Value"] for f in service.facts_for("KPI_28")], [40.0, 25.0])
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_28")
+        self.assertEqual(status["refreshStatus"], "green")
+        self.assertEqual(status["latestObservation"], "2026-06-30")
+        self.assertEqual((status["observedFrom"], status["observedTo"]), ("2026-Q1", "2026-Q2"))
+        self.assertTrue(status["liveExtractionConfigured"])
+
+    def test_workbook_holds_the_quarterly_rates_from_2010(self) -> None:
+        facts = [fact for fact in workbook_data(WORKBOOK_PATH)["facts"] if fact["KPI_ID"] == "KPI_28"]
+        self.assertEqual(len(facts), 66)
+        self.assertEqual((facts[0]["PeriodStart"], round(facts[0]["Value"], 2)), ("2010-01-01", 47.38))
+        self.assertEqual((facts[-1]["PeriodEnd"], round(facts[-1]["Value"], 2)), ("2026-06-30", 34.42))
+        self.assertEqual({round(f["Value"], 2) for f in facts if f["Year"] == 2025}, {35.41, 31.91, 31.4, 33.39})
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_28")
+        self.assertEqual((status["observationCount"], status["name"]), (66, "Gross Domestic Savings Rate"))
+        exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
+        try:
+            self.assertEqual(exported["KPI_28_Domestic_Savings_Rate"].max_row, 67)
         finally:
             exported.close()
 

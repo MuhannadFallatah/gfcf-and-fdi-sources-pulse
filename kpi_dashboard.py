@@ -74,6 +74,19 @@ GASTAT_KPI02_NOTE = (
     "GASTAT database report 'Gross domestic product (GDP) at current price by expenditure approach': quarterly "
     "Gross Fixed Capital Formation (actual national accounts expenditure item), SAR million, from 2010 Q1."
 )
+GASTAT_KPI28_SOURCE_PAGE = "https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=120038"
+GASTAT_KPI28_GDP_ITEM = "Gross Domestic Product"
+GASTAT_KPI28_CONSUMPTION_ITEM = "Gross Final Consumption Expenditure"
+GASTAT_KPI28_CONSUMPTION_PARTS = (
+    "Govt. Final Consumption Expenditure",
+    "Private Final Consumption Expenditure",
+)
+GASTAT_KPI28_NOTE = (
+    "Quarterly gross domestic savings rate in percent, calculated as (GDP - gross final consumption expenditure) / "
+    "GDP from the GASTAT database report 'Gross domestic product (GDP) at current price by expenditure approach'; "
+    "GASTAT does not publish the rate itself. Government plus private consumption must equal the gross final "
+    "consumption item."
+)
 GASTAT_KPI08_SOURCE_PAGE = (
     "https://www.stats.gov.sa/ar/statistics-tabs?tab=436312&category=123481"
 )
@@ -327,6 +340,7 @@ KPI_NAMES_EN = {
     "KPI_25": "Operating Surplus Value",
     "KPI_26": "Credit Facilities to SMEs (% share)",
     "KPI_27": "Bank lending to the private sector",
+    "KPI_28": "Gross Domestic Savings Rate",
     "KPI_35": "Commercial registrations (total)",
 }
 KPI_SHEET_SLUGS = {
@@ -353,6 +367,7 @@ KPI_SHEET_SLUGS = {
     "KPI_25": "Operating_Surplus",
     "KPI_26": "SME_Credit_Facilities",
     "KPI_27": "Private_Bank_Lending",
+    "KPI_28": "Domestic_Savings_Rate",
     "KPI_35": "Commercial_Registrations",
 }
 MONTHS = {
@@ -549,6 +564,11 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 f"discovered from: {source_page_url}"
             )
             note = SAMA_KPI26_NOTE
+        elif kpi_id == "KPI_28":
+            url = GASTAT_GFCF_REPORT_URL
+            source_page_url = GASTAT_KPI28_SOURCE_PAGE
+            route = f"GASTAT database report (Build Reports API): {url}"
+            note = GASTAT_KPI28_NOTE
         elif kpi_id == "KPI_35":
             url = sources.get(kpi_id, {}).get("ExtractedDataURL") or MC_NEWSLETTER_PAGE
             source_page_url = MC_KPI35_SOURCE_URL
@@ -670,6 +690,13 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "Frequency_or_TimeFrame": "Quarterly",
                 "APIMatchStatus": "Verified official monthly bulletin workbook (sheet 14)",
                 "ExtractionStatus": "Live workbook extraction configured",
+            })
+        if kpi_id == "KPI_28":
+            item.update({
+                "Source": "General Authority for Statistics (GASTAT)",
+                "Frequency_or_TimeFrame": "Quarterly",
+                "APIMatchStatus": "Verified GASTAT database report API (rate calculated)",
+                "ExtractionStatus": "Live API extraction configured",
             })
         if kpi_id == "KPI_35":
             item.update({
@@ -815,6 +842,46 @@ def extract_gastat_gfcf(payload: dict[str, Any], source_url: str) -> list[dict[s
         )
         for (year, quarter), value in sorted(quarters.items())
     ]
+
+
+def extract_gastat_savings_rate(payload: dict[str, Any], source_url: str) -> list[dict[str, Any]]:
+    if payload.get("pageTotal", 1) != 1:
+        raise ValueError("GASTAT national-accounts response is paged; expected a single page.")
+    wanted = (GASTAT_KPI28_GDP_ITEM, GASTAT_KPI28_CONSUMPTION_ITEM, *GASTAT_KPI28_CONSUMPTION_PARTS)
+    items: dict[str, dict[tuple[int, int], float]] = {name: {} for name in wanted}
+    for item in payload.get("aggs", []):
+        keys = item.get("keys") or {}
+        name = keys.get("EXPENDITURE_ITEMS_ENGL")
+        if name not in items or not keys.get("YEAR_QUARTER_TIME"):
+            continue  # other items, item subtotals and the grand total
+        match = re.fullmatch(r"\s*(\d{4})\s*-\s*Q([1-4])\s*", str(keys["YEAR_QUARTER_TIME"]))
+        value = ((item.get("values") or {}).get("OBSVALUE_OBSV") or {}).get("sum")
+        if not match or not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+            raise ValueError(f"Unexpected GASTAT national-accounts observation: {item}")
+        period = (int(match.group(1)), int(match.group(2)))
+        if period in items[name]:
+            raise ValueError(f"GASTAT repeats {name} for {period[0]} Q{period[1]}.")
+        items[name][period] = float(value)
+    gdp, consumption = items[GASTAT_KPI28_GDP_ITEM], items[GASTAT_KPI28_CONSUMPTION_ITEM]
+    if not gdp:
+        raise ValueError(f"GASTAT national-accounts response has no '{GASTAT_KPI28_GDP_ITEM}' observations.")
+    facts = []
+    for year, quarter in sorted(gdp):
+        period = (year, quarter)
+        if period not in consumption or any(period not in items[part] for part in GASTAT_KPI28_CONSUMPTION_PARTS):
+            raise ValueError(f"GASTAT final consumption is missing for {year} Q{quarter}.")
+        parts = sum(items[part][period] for part in GASTAT_KPI28_CONSUMPTION_PARTS)
+        if abs(parts - consumption[period]) > max(1.0, abs(parts) * 1e-6):
+            raise ValueError(f"GASTAT final consumption components for {year} Q{quarter} do not sum to the total.")
+        if gdp[period] <= 0:
+            raise ValueError(f"GASTAT GDP for {year} Q{quarter} is not positive.")
+        facts.append(make_quarter_fact(
+            "KPI_28", year, quarter, (gdp[period] - consumption[period]) / gdp[period] * 100, "percent",
+            "GASTAT National Accounts - GDP at Current Prices by Expenditure Approach - "
+            "(GDP - Gross Final Consumption) / GDP",
+            source_url, GASTAT_KPI28_NOTE,
+        ))
+    return facts
 
 
 def fetch_gastat_end_use_imports() -> dict[str, Any]:
@@ -2972,10 +3039,20 @@ class MartService:
             errors["KPI_11"] = str(error)
 
         try:
-            extracted["KPI_02"] = extract_gastat_gfcf(fetch_gastat_gfcf(), GASTAT_GFCF_REPORT_URL)
-            notes["KPI_02"] = GASTAT_KPI02_NOTE
+            national_accounts = fetch_gastat_gfcf()
         except (OSError, ValueError, KeyError, IndexError) as error:
-            errors["KPI_02"] = str(error)
+            errors["KPI_02"] = errors["KPI_28"] = str(error)
+        else:
+            try:
+                extracted["KPI_02"] = extract_gastat_gfcf(national_accounts, GASTAT_GFCF_REPORT_URL)
+                notes["KPI_02"] = GASTAT_KPI02_NOTE
+            except (OSError, ValueError, KeyError, IndexError) as error:
+                errors["KPI_02"] = str(error)
+            try:
+                extracted["KPI_28"] = extract_gastat_savings_rate(national_accounts, GASTAT_GFCF_REPORT_URL)
+                notes["KPI_28"] = GASTAT_KPI28_NOTE
+            except (OSError, ValueError, KeyError, IndexError) as error:
+                errors["KPI_28"] = str(error)
 
         try:
             extracted["KPI_12"] = extract_total_exports(fetch_gastat_total_exports(), GASTAT_TOTAL_EXPORTS_REPORT_URL)
@@ -3047,7 +3124,7 @@ class MartService:
         replace_ids = {
             "KPI_01", "KPI_02", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
             "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
-            "KPI_25", "KPI_26", "KPI_27", "KPI_35",
+            "KPI_25", "KPI_26", "KPI_27", "KPI_28", "KPI_35",
         }
         successful = {
             kpi_id: rows for kpi_id, rows in extracted.items()
@@ -3122,6 +3199,7 @@ class MartService:
                 "KPI_21",
                 "KPI_25",
                 "KPI_26",
+                "KPI_28",
                 "KPI_35",
             ):
                 if kpi_id in successful:
@@ -3161,6 +3239,8 @@ class MartService:
                     item["API_or_DataRoute"] = f"GASTAT quarterly Foreign Direct Investment workbook: {fdi_url}"
                 if kpi_id == "KPI_26" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"SAMA monthly statistical bulletin workbook (sheet {SAMA_KPI26_SHEET}): {bulletin_url}"
+                if kpi_id == "KPI_28" and kpi_id in successful:
+                    item["API_or_DataRoute"] = f"GASTAT database report (Build Reports API): {GASTAT_GFCF_REPORT_URL}"
                 if kpi_id == "KPI_35" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"Ministry of Commerce quarterly business-sector bulletin (PDF): {mc_url}"
                 if kpi_id == "KPI_13" and kpi_id in successful:
@@ -3288,7 +3368,7 @@ class MartService:
                     "liveExtractionConfigured": kpi_id in {
                         "KPI_01", "KPI_02", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
                         "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_16", "KPI_16_1", "KPI_21",
-                        "KPI_25", "KPI_26", "KPI_27", "KPI_35"
+                        "KPI_25", "KPI_26", "KPI_27", "KPI_28", "KPI_35"
                     },
                 }
             )
@@ -3320,6 +3400,8 @@ class MartService:
                 "GASTAT quarterly FDI workbook. "
                 "KPI 26 reads quarterly SME credit-facility measures from Table 14 of the newest SAMA "
                 "Monthly Statistical Bulletin workbook. "
+                "KPI 28 calculates the quarterly gross domestic savings rate from GDP and final consumption in the same "
+                "GASTAT national-accounts report. "
                 "KPI 35 reads the total number of existing commercial registrations from the newest Ministry of "
                 "Commerce quarterly business-sector bulletin (PDF). "
                 "KPI 14 live refresh is also paused by request; its existing observations remain available. "
