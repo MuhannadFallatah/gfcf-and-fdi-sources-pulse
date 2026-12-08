@@ -39,6 +39,10 @@ Each workflow refresh also appends its per-KPI outcomes to
 timestamped records are retained permanently and are separate from the
 once-daily fact archive. `docs/data/refresh-logs.json` remains the latest-run
 view.
+The dashboard's previous value is the latest value from the preceding published
+snapshot. Change status compares the latest value with the previous value: Updated
+if it changed, No Update if it is unchanged. It is unavailable when the preceding
+published snapshot cannot be retrieved or has no value for the KPI.
 
 ## Included extractors and status meaning
 

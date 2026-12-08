@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 from openpyxl import Workbook, load_workbook
 
 from publish_static import (
+    add_change_status,
     add_last_extracted,
     archive_daily_snapshot,
     archive_refresh_run,
@@ -1687,7 +1688,7 @@ class DailyArchiveTests(unittest.TestCase):
                 "https://muhannadfallatah.github.io/gfcf-and-fdi-sources-pulse/data/facts.json":
                     json.dumps({"count": len(published_facts), "data": published_facts}).encode("utf-8"),
             }
-            status, facts = load_pre_refresh_snapshot(
+            status, facts, published = load_pre_refresh_snapshot(
                 data_dir,
                 {"generatedAt": "fallback"},
                 [{"KPI_ID": "KPI_17", "Value": 20}],
@@ -1697,6 +1698,7 @@ class DailyArchiveTests(unittest.TestCase):
             self.assertEqual([kpi["id"] for kpi in status["kpis"]], ["KPI_17", "KPI_18"])
             self.assertTrue(status["kpis"][1]["historicalHistoryComplete"])
             self.assertEqual([fact["KPI_ID"] for fact in facts], ["KPI_17", "KPI_18"])
+            self.assertTrue(published)
 
     def test_falls_back_to_newest_daily_archive_before_stale_local_data(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1719,10 +1721,11 @@ class DailyArchiveTests(unittest.TestCase):
                 raise OSError("site unavailable")
 
             with self.assertWarns(RuntimeWarning):
-                status, facts = load_pre_refresh_snapshot(data_dir, {}, [], fetch=unavailable)
+                status, facts, published = load_pre_refresh_snapshot(data_dir, {}, [], fetch=unavailable)
 
         self.assertEqual([kpi["id"] for kpi in status["kpis"]], ["KPI_15"])
         self.assertEqual(facts, [{"KPI_ID": "KPI_15", "Value": 9}])
+        self.assertFalse(published)
 
     @patch.dict("publish_static.LEGACY_KPI_IDS", {"KPI_01": "KPI_17", "KPI_02": "KPI_18"})
     def test_falls_back_to_local_data_when_site_unavailable(self) -> None:
@@ -1745,13 +1748,14 @@ class DailyArchiveTests(unittest.TestCase):
                 raise OSError("site unavailable")
 
             with self.assertWarns(RuntimeWarning):
-                archived_status, archived_facts = load_pre_refresh_snapshot(
+                archived_status, archived_facts, published = load_pre_refresh_snapshot(
                     data_dir,
                     {"generatedAt": "fallback"},
                     [],
                     fetch=unavailable,
                 )
 
+            self.assertFalse(published)
             self.assertEqual(
                 [kpi["id"] for kpi in archived_status["kpis"]],
                 ["KPI_17", "KPI_18"],
@@ -1760,6 +1764,34 @@ class DailyArchiveTests(unittest.TestCase):
                 [fact["KPI_ID"] for fact in archived_facts],
                 ["KPI_17", "KPI_18"],
             )
+
+
+class ChangeStatusTests(unittest.TestCase):
+    def test_compares_latest_value_with_previous_value(self) -> None:
+        old_values = [
+            {"value": 1, "unit": "SAR", "sourceTable": "A"},
+            {"value": 2, "unit": "SAR", "sourceTable": "B"},
+        ]
+        previous = {"kpis": [{"id": "KPI_01", "latestValues": old_values}]}
+        current = {"kpis": [{"id": "KPI_01", "latestValues": [
+            {"value": 2.0, "unit": "SAR", "sourceTable": "B"},
+            {"value": 1.0, "unit": "SAR", "sourceTable": "A"},
+        ]}]}
+        add_change_status(current, previous)
+        kpi = current["kpis"][0]
+        self.assertEqual(kpi["changeStatus"], "No Update")
+        self.assertEqual(kpi["previousValues"], old_values)
+        kpi["latestValues"][0]["value"] = 3
+        add_change_status(current, previous)
+        self.assertEqual(kpi["changeStatus"], "Updated")
+
+    def test_status_is_unavailable_without_a_previous_value(self) -> None:
+        current = {"kpis": [{"id": "KPI_01", "latestValues": [{"value": 1, "unit": "SAR", "sourceTable": "A"}]}]}
+        add_change_status(current, None)
+        self.assertIsNone(current["kpis"][0]["changeStatus"])
+        self.assertEqual(current["kpis"][0]["previousValues"], [])
+        add_change_status(current, {"kpis": [{"id": "KPI_01", "latestValues": []}]})
+        self.assertIsNone(current["kpis"][0]["changeStatus"])
 
 
 class DataSaudiCapexTests(unittest.TestCase):

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import warnings
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -65,6 +66,20 @@ def add_last_extracted(snapshot: dict[str, Any], history_dir: Path) -> None:
             if kpi.get("refreshLabel") == LIVE_EXTRACTION_LABEL
             else earlier.get(kpi["id"])
         )
+
+
+def add_change_status(snapshot: dict[str, Any], previous: dict[str, Any] | None) -> None:
+    previous_kpis = {kpi["id"]: kpi for kpi in previous.get("kpis", [])} if previous else {}
+    for kpi in snapshot["kpis"]:
+        old = previous_kpis.get(kpi["id"], {})
+        old_values = old.get("latestValues")
+        current_values = kpi.get("latestValues")
+        kpi["previousValues"] = old_values if isinstance(old_values, list) else []
+        kpi["changeStatus"] = None
+        if kpi["previousValues"] and isinstance(current_values, list) and current_values:
+            old_measures = Counter((v.get("sourceTable"), v.get("unit"), v.get("value")) for v in old_values)
+            current_measures = Counter((v.get("sourceTable"), v.get("unit"), v.get("value")) for v in current_values)
+            kpi["changeStatus"] = "Updated" if old_measures != current_measures else "No Update"
 
 
 def write_json(path: Path, payload: object) -> None:
@@ -293,14 +308,15 @@ def load_pre_refresh_snapshot(
     fallback_status: dict[str, Any],
     fallback_facts: list[dict[str, Any]],
     fetch: Callable[[str], bytes] = download_bytes,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
     try:
         status = json.loads(fetch(PUBLISHED_STATUS_URL))
         facts_payload = json.loads(fetch(PUBLISHED_FACTS_URL))
         facts = facts_payload.get("data") if isinstance(facts_payload, dict) else None
         if not isinstance(status, dict) or not isinstance(facts, list):
             raise ValueError("Published pre-refresh KPI status or facts have an invalid format.")
-        return renumber_kpi_payload(status, facts)
+        status, facts = renumber_kpi_payload(status, facts)
+        return status, facts, True
     except (OSError, ValueError) as error:
         warnings.warn(
             f"Could not load the current published dataset for pre-refresh archiving: {error}",
@@ -315,7 +331,8 @@ def load_pre_refresh_snapshot(
             with gzip.open(archive_dir / snapshots[0]["url"], "rt", encoding="utf-8") as archived_file:
                 archived = json.load(archived_file)
             if isinstance(archived.get("status"), dict) and isinstance(archived.get("facts"), list):
-                return renumber_kpi_payload(archived["status"], archived["facts"])
+                status, facts = renumber_kpi_payload(archived["status"], archived["facts"])
+                return status, facts, False
 
     status_path = data_dir / "status.json"
     facts_path = data_dir / "facts.json"
@@ -325,9 +342,11 @@ def load_pre_refresh_snapshot(
         facts = facts_payload.get("data") if isinstance(facts_payload, dict) else None
         if not isinstance(status, dict) or not isinstance(facts, list):
             raise ValueError(f"Invalid previously published KPI data in {data_dir}.")
-        return renumber_kpi_payload(status, facts)
+        status, facts = renumber_kpi_payload(status, facts)
+        return status, facts, False
 
-    return renumber_kpi_payload(fallback_status, fallback_facts)
+    status, facts = renumber_kpi_payload(fallback_status, fallback_facts)
+    return status, facts, False
 
 
 def last_successful_archive_facts(archive_dir: Path, kpi_ids: set[str]) -> list[dict[str, Any]]:
@@ -381,7 +400,7 @@ def main() -> None:
     service = MartService(WORKBOOK_PATH, REFRESH_MINUTES)
     generated_at = datetime.now(RIYADH_TZ).isoformat(timespec="seconds")
     archive_date = datetime.fromisoformat(generated_at).date().isoformat()
-    pre_refresh_status, pre_refresh_facts = load_pre_refresh_snapshot(
+    pre_refresh_status, pre_refresh_facts, has_published_snapshot = load_pre_refresh_snapshot(
         DATA,
         service.snapshot(),
         service.facts_for(),
@@ -419,6 +438,7 @@ def main() -> None:
     service.retain_last_known_facts([*pre_refresh_facts, *archived_facts])
     snapshot = service.snapshot()
     add_last_extracted(snapshot, DOCS / "refresh-history")
+    add_change_status(snapshot, pre_refresh_status if has_published_snapshot else None)
     status = {
         **snapshot,
         "generatedAt": generated_at,
