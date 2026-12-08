@@ -1,6 +1,21 @@
 {
   "runs": [
     {
+      "historyId": "48063298955-1",
+      "generatedAt": "2026-12-08T15:49:08+03:00",
+      "runId": "48063298955",
+      "runNumber": "195",
+      "attempt": "1",
+      "event": "workflow_dispatch",
+      "summary": {
+        "kpiCount": 25,
+        "successCount": 22,
+        "pausedCount": 2,
+        "failedCount": 1
+      },
+      "url": "20261208T154908+0300-48063298955-1.json"
+    },
+    {
       "historyId": "48039625979-1",
       "generatedAt": "2026-12-08T13:27:39+03:00",
       "runId": "48039625979",
