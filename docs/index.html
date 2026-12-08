@@ -43,9 +43,9 @@ a{color:#00714d}.foot{font-size:12px;margin:14px 2px;line-height:1.5}#message{ma
 <div class="stat"><small>Last extraction (Riyadh time)</small><strong id="lastRefresh">—</strong></div>
 </section>
 <div class="tablebox"><table><thead><tr>
-<th>Refresh status</th><th>KPI</th><th>Source</th><th>Frequency</th><th>Records</th><th>Latest data</th><th>Latest value (unit)</th><th>Last extracted (Riyadh)</th><th>Refresh details</th>
+<th>Refresh status</th><th>KPI</th><th>Source</th><th>Frequency</th><th>Records</th><th>Latest data</th><th>Latest value (unit)</th><th>Previous value (unit)</th><th>Change status</th><th>Last extracted (Riyadh)</th><th>Refresh details</th>
 </tr></thead><tbody id="rows"></tbody></table></div>
-<p class="foot">Green indicates a successful extraction from a configured source workbook. Red indicates a failed or unavailable connector, no loaded observations, or intentional exclusion. Paused indicates an intentional pause; the previously collected daily observations of KPI 14 and KPI 15 are retained. The "Last extracted" column shows the last successful live extraction, including for red and paused rows ("—" if none is on record). If a red row shows a value, it is the last available published observation, not a confirmation of a successful current extraction. The report URLs for GASTAT are fixed; MOF report links are discovered automatically; verify the latest observation date. This GitHub Pages site is static: JSON is served as files, not through a live Python API. Source extraction runs automatically in GitHub Actions every hour; this page reloads the latest published data every 5 minutes and when you click "Reload latest data". The repository and the site are public.</p>
+<p class="foot">Previous value is the latest value in the immediately preceding published snapshot. Change status compares the latest value with the previous value: Updated means it changed; No Update means it is unchanged. A dash means no previous value is available. Green indicates a successful extraction from a configured source workbook. Red indicates a failed or unavailable connector, no loaded observations, or intentional exclusion. Paused indicates an intentional pause; the previously collected daily observations of KPI 14 and KPI 15 are retained. The "Last extracted" column shows the last successful live extraction, including for red and paused rows ("—" if none is on record). If a red row shows a value, it is the last available published observation, not a confirmation of a successful current extraction. The report URLs for GASTAT are fixed; MOF report links are discovered automatically; verify the latest observation date. This GitHub Pages site is static: JSON is served as files, not through a live Python API. This page reloads the latest published data every 5 minutes and when you click "Reload latest data". The repository and the site are public.</p>
 </main>
 <script>
 function ksa(v){
@@ -54,7 +54,8 @@ function ksa(v){
  return isNaN(d)?String(v):d.toLocaleString('en-GB',{timeZone:'Asia/Riyadh',year:'numeric',month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:true}).replace(/\b(am|pm)\b/i,m=>m.toUpperCase());
 }
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function latestValue(k){  const values=Array.isArray(k.latestValues)?k.latestValues:[];  if(!values.length)return '—';  return values.map(v=>`<div>${Number(v.value).toLocaleString('en-US',{maximumFractionDigits:6})} ${esc(v.unit||'')}</div>${values.length>1&&v.sourceTable?`<span class="measure-source">${esc(v.sourceTable)}</span>`:''}`).join(''); } async function load(){
+function formatValues(values){if(!Array.isArray(values)||!values.length)return '—';return values.map(v=>`<div>${Number(v.value).toLocaleString('en-US',{maximumFractionDigits:6})} ${esc(v.unit||'')}</div>${values.length>1&&v.sourceTable?`<span class="measure-source">${esc(v.sourceTable)}</span>`:''}`).join('')}
+async function load(){
  const r=await fetch('data/status.json?t='+Date.now(),{cache:'no-store'});
  if(!r.ok)throw new Error('Status data not available (HTTP '+r.status+')');
  const d=await r.json();
@@ -69,7 +70,9 @@ function latestValue(k){  const values=Array.isArray(k.latestValues)?k.latestVal
  <td><strong>${esc(k.id)}</strong><br>${esc(k.name)}<br><span class="muted" lang="ar">${esc(k.nameArabic)}</span></td>
  <td>${k.sourceUrl?`<a href="${esc(k.sourceUrl)}" target="_blank" rel="noreferrer">${esc(k.source||'Source')}</a>`:esc(k.source||'Not specified')}</td>
  <td>${esc(k.frequency)}</td><td>${Number(k.observationCount).toLocaleString()}</td>
- <td>${esc(k.latestObservation||'—')}</td><td>${latestValue(k)}</td><td>${k.lastExtracted?`<span title="${k.refreshStatus==='green'?'Last extracted':'Last successful extraction'}">${esc(ksa(k.lastExtracted))}</span>`:(k.refreshStatus==='green'?esc(ksa(k.lastChecked||last)):'—')}</td>
+ <td>${esc(k.latestObservation||'—')}</td><td>${formatValues(k.latestValues)}</td>
+ <td>${formatValues(k.previousValues)}</td><td>${esc(k.changeStatus||'—')}</td>
+ <td>${k.lastExtracted?`<span title="${k.refreshStatus==='green'?'Last extracted':'Last successful extraction'}">${esc(ksa(k.lastExtracted))}</span>`:(k.refreshStatus==='green'?esc(ksa(k.lastChecked||last)):'—')}</td>
  <td>${esc(k.refreshNote||k.extractionStatus||'No extraction details')}</td></tr>`).join('');
 }
 load().catch(e=>document.getElementById('notice').textContent=e.message);
