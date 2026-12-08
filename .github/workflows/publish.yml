@@ -3,7 +3,7 @@ name: Refresh and publish Saudi KPI dashboard
 on:
   workflow_dispatch:
   schedule:
-    - cron: "30 12 * * *"
+    - cron: "0 7,10,20 * * *"
   push:
     branches: [main]
     paths:
