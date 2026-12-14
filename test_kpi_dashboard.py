@@ -78,6 +78,9 @@ from kpi_dashboard import (
     MC_NEWSLETTER_PAGE,
     DATASAUDI_PRIVATE_LENDING_URL,
     extract_gastat_gfcf,
+    extract_gastat_gdp_gfcf,
+    latest_gdp_workbook_url,
+    GASTAT_KPI02_1_SOURCE_PAGE,
     extract_gastat_savings_rate,
     GASTAT_KPI28_SOURCE_PAGE,
     GASTAT_GFCF_INDEX,
@@ -808,6 +811,130 @@ class GastatSavingsRateTests(unittest.TestCase):
         exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
         try:
             self.assertEqual(exported["KPI_28_Domestic_Savings_Rate"].max_row, 67)
+        finally:
+            exported.close()
+
+
+class GastatGdpGfcfTests(unittest.TestCase):
+    URL = "https://www.stats.gov.sa/documents/20117/2435267/GDP_Q3_2026_EN+%281%29.xlsx/ccc?t=3"
+    TITLE = "Gross Domestic Product By Expenditure Components at Current Prices"
+    COLUMNS = [(2023, q) for q in range(1, 5)] + [(2024, q) for q in range(1, 5)] + [(2025, q) for q in range(1, 5)] + [(2026, 1), (2026, 2)]
+
+    @classmethod
+    def _workbook(cls, *, sheet="1.7", title=None, mismatch=False) -> bytes:
+        totals = [100.0 + 10 * index for index in range(len(cls.COLUMNS))]
+        government = [float(int(total * 0.4)) for total in totals]
+        non_government = [total - part for total, part in zip(totals, government)]
+        if mismatch:
+            non_government[-1] += 5
+        years, quarters = [None] * 3, [None] * 3
+        for year, quarter in cls.COLUMNS:
+            years.append((f"{year}*" if year >= 2025 else year) if quarter == 1 else None)
+            quarters.append(f"Q{quarter}")
+        workbook = Workbook()
+        sheet_ = workbook.active
+        sheet_.title = sheet
+        sheet_.append([None, None, None, "Home Page"])
+        sheet_.append([title or cls.TITLE])
+        sheet_.append(["(Million SAR)"])
+        sheet_.append(years)
+        sheet_.append(quarters)
+        sheet_.append(["2-", "Gross Capital Formation", None, *[total + 500 for total in totals]])
+        sheet_.append(["2.1-", "Gross Fixed Capital Formation", None, *totals])
+        sheet_.append([None, "a)", "Government ", *government])
+        sheet_.append([None, "b)", "Non-Government ", *non_government])
+        buffer = BytesIO()
+        workbook.save(buffer)
+        return buffer.getvalue()
+
+    def test_extracts_the_total_quarters_and_flags_starred_years_as_preliminary(self) -> None:
+        facts = extract_gastat_gdp_gfcf(self._workbook(), self.URL)
+
+        self.assertEqual(len(facts), 14)
+        self.assertEqual((facts[0]["Year"], facts[0]["MonthName"], facts[0]["Value"]), (2023, "Q1", 100.0))
+        self.assertEqual((facts[-1]["PeriodStart"], facts[-1]["PeriodEnd"], facts[-1]["Value"]), ("2026-04-01", "2026-06-30", 230.0))
+        self.assertEqual({f["KPI_ID"] for f in facts}, {"KPI_02_1"})
+        self.assertEqual({f["Unit"] for f in facts}, {"SAR million"})
+        self.assertEqual({f["SourceURL"] for f in facts}, {self.URL})
+        self.assertEqual(
+            {f["ObservationStatus"] for f in facts if f["Year"] <= 2024}, {"Reported"},
+        )
+        self.assertEqual(
+            {f["ObservationStatus"] for f in facts if f["Year"] >= 2025}, {"Preliminary"},
+        )
+
+    def test_rejects_unreconciled_totals_and_the_wrong_sheet(self) -> None:
+        with self.assertRaisesRegex(ValueError, "does not equal government plus non-government"):
+            extract_gastat_gdp_gfcf(self._workbook(mismatch=True), self.URL)
+        with self.assertRaisesRegex(ValueError, "no sheet 1.7"):
+            extract_gastat_gdp_gfcf(self._workbook(sheet="1.8"), self.URL)
+        with self.assertRaisesRegex(ValueError, "not GDP by expenditure components at current prices"):
+            extract_gastat_gdp_gfcf(self._workbook(title="Gross Domestic Product By Expenditure Components at Constant Prices"), self.URL)
+        with self.assertRaisesRegex(ValueError, "Unable to read"):
+            extract_gastat_gdp_gfcf(b"not a workbook", self.URL)
+
+    def test_discovery_picks_the_newest_english_quarterly_workbook(self) -> None:
+        page = (
+            '<a href="/documents/20117/2435267/GDP+Q3+2026+EN.pdf/p?t=1"></a>'
+            '<a href="/documents/20117/2435267/GDP_Q2_2026_EN.xlsx/aaa?t=1"></a>'
+            '<a href="/documents/20117/2435267/GDP_Q3_2026_AR.xlsx/bbb?t=2"></a>'
+            '<a href="/documents/20117/2435267/GDP_Q3_2026_EN+%281%29.xlsx/ccc?t=3"></a>'
+            '<a href="/documents/20117/2435267/Annual+National+Accounts+Publication+2025_EN+%283%29.xlsx/ddd?t=4"></a>'
+        ).encode("utf-8")
+
+        self.assertEqual(latest_gdp_workbook_url(page), self.URL)
+        with self.assertRaisesRegex(ValueError, "No quarterly Gross Domestic Product workbook"):
+            latest_gdp_workbook_url(b'<a href="/documents/x/Annual.xlsx/y"></a>')
+
+    def test_metadata_points_to_the_statistics_page(self) -> None:
+        catalog = [{"KPI_ID": "KPI_02_1"}]
+        sources = {"KPI_02_1": {"KPI_ID": "KPI_02_1", "ExtractedDataURL": self.URL}}
+        apply_configured_source_metadata(catalog, sources)
+
+        self.assertEqual(catalog[0]["SourceURL"], GASTAT_KPI02_1_SOURCE_PAGE)
+        self.assertEqual(catalog[0]["Frequency_or_TimeFrame"], "Quarterly")
+        self.assertIn("sheet 1.7", catalog[0]["API_or_DataRoute"])
+        self.assertEqual(sources["KPI_02_1"]["ExtractedDataURL"], self.URL)
+
+    def test_live_refresh_replaces_the_series_from_the_discovered_workbook(self) -> None:
+        page = f'<a href="{self.URL}"></a>'.encode("utf-8")
+
+        def fake_download(url: str) -> bytes:
+            if url == GASTAT_KPI02_1_SOURCE_PAGE:
+                return page
+            if url == self.URL:
+                return self._workbook()
+            raise OSError("External source skipped in this focused refresh test.")
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        with (
+            patch("kpi_dashboard.download_bytes", side_effect=fake_download),
+            patch("kpi_dashboard.post_json", side_effect=OSError("External source skipped.")),
+        ):
+            service._extract_live_sources("2026-12-14T10:00:00+03:00")
+
+        self.assertEqual(len(service.facts_for("KPI_02_1")), 14)
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_02_1")
+        self.assertEqual(status["refreshStatus"], "green")
+        self.assertEqual(status["latestObservation"], "2026-06-30")
+        self.assertEqual((status["observedFrom"], status["observedTo"]), ("2023-Q1", "2026-Q2"))
+        self.assertEqual([v["value"] for v in status["latestValues"]], [230.0])
+        self.assertTrue(status["liveExtractionConfigured"])
+
+    def test_workbook_holds_the_quarterly_history_through_q3_2026(self) -> None:
+        facts = [fact for fact in workbook_data(WORKBOOK_PATH)["facts"] if fact["KPI_ID"] == "KPI_02_1"]
+        self.assertEqual(len(facts), 67)
+        self.assertEqual((facts[0]["PeriodStart"], facts[0]["Value"]), ("2010-01-01", 116618.0))
+        self.assertEqual((facts[-1]["PeriodEnd"], facts[-1]["Value"]), ("2026-09-30", 361891.0))
+        self.assertEqual(sum(f["ObservationStatus"] == "Preliminary" for f in facts), 7)
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_02_1")
+        self.assertEqual((status["observationCount"], status["frequency"]), (67, "Quarterly"))
+        self.assertEqual(status["name"], "Gross Fixed Capital Formation (GDP publication, KPI 2.1)")
+        exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
+        try:
+            self.assertEqual(exported["KPI_02_1_GFCF_GDP_Publication"].max_row, 68)
         finally:
             exported.close()
 
