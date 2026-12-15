@@ -1,6 +1,13 @@
 {
   "snapshots": [
     {
+      "date": "2026-12-15",
+      "archivedAt": "2026-12-15T09:54:13+03:00",
+      "factCount": 11158,
+      "kpiCount": 26,
+      "url": "2026-12-15.json.gz"
+    },
+    {
       "date": "2026-12-14",
       "archivedAt": "2026-12-14T01:51:18+03:00",
       "factCount": 11091,
