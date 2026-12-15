@@ -123,8 +123,13 @@ quarter is flagged preliminary, and the refresh rejects a quarter whose net flow
 KPI 25 holds the annual national total operating surplus in thousand Saudi riyals: 2010-2017 totals are summed
 from the GASTAT Operating Surplus Value API (economic-activity sections over the three establishment-size
 classes, each section checked against its divisions; the API does not state its unit, which is inferred from the
-published totals), and the 2025 total comes from the Structural Business Statistics 2025 summary. There are no
-values for 2018-2024; the nine facts are in the workbook's `25_KPI` sheet, with no activity or size breakdown.
+published totals), and the latest year (2025) is the Total row of the sheet "Operating Surplus by Economic Activity
+and Size" (sheet 6) of the newest yearly "Structural Business Statistics" workbook, which is discovered by file name
+on the GASTAT [statistics page](https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038&delta=10&start=1)
+at each refresh (a newer year's workbook is picked up automatically). The sheet is found by its title because its
+number changes between years, and the refresh rejects a workbook whose Total does not equal its 17 activity
+sections, their divisions and the small/medium plus large size classes. There are no values for 2018-2024; the nine
+facts are in the workbook's `25_KPI` sheet, with no activity or size breakdown.
 See the [GASTAT statistics page](https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038).
 KPI 26, Credit Facilities to SMEs (% Share) / Ø­Ø¬Ù… Ø§Ù„ØªØ³Ù‡ÙŠÙ„Ø§Øª Ø§Ù„Ù…Ù‚Ø¯Ù…Ø© Ù„Ù„Ù…Ù†Ø´Ø¢Øª Ø§Ù„ØµØºÙŠØ±Ø© ÙˆØ§Ù„Ù…ØªÙˆØ³Ø·Ø© ÙˆÙ…ØªÙ†Ø§Ù‡ÙŠØ© Ø§Ù„ØµØºØ±,
 uses Table 14 (sheet `14`) of the newest SAMA

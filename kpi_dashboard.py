@@ -120,13 +120,15 @@ GASTAT_KPI01_NOTE = (
     "is preliminary and a double-starred quarter is updated data; later workbooks replace earlier values."
 )
 GASTAT_KPI25_SOURCE_PAGE = (
-    "https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038"
+    "https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038&delta=10&start=1"
 )
 # The API returns only 1,000 rows unless a larger $top is requested.
 GASTAT_KPI25_API_URL = "https://api.stats.gov.sa/v1/stats/DPV_IB_YEAR_EFIB010205?$top=5000"
-GASTAT_KPI25_REPORT_URL = (
-    "https://www.stats.gov.sa/documents/20117/2435267/%E2%80%8F%E2%80%8FStructural+Business+Statistics+2025.xlsx/"
-    "6c6609ae-b647-f9e5-1020-2ac83f62eb12?t=1793201777881"
+# Yearly workbooks are named "Structural Business Statistics <year>"; the sector-specific files
+# ("... for Industrial Activities 2024") do not match because the year must follow "Statistics".
+GASTAT_SBS_FILE = re.compile(r"Structural[_+ ]Business[_+ ]Statistics[_+ ]((?:19|20)\d{2})(?!\d)", re.IGNORECASE)
+GASTAT_KPI25_SHEET_TITLE = re.compile(
+    r"Operating Surplus by Economic Activity and Size\s+((?:19|20)\d{2})\s*\*?", re.IGNORECASE
 )
 GASTAT_TOTAL_EXPORTS_REPORT_URL = (
     "https://database.stats.gov.sa/Build_Reports/main/home/build-report?reportData=9516298&fetchSavedSlice=true"
@@ -149,8 +151,9 @@ GASTAT_BCI_NOTE = (
 GASTAT_KPI25_NOTE = (
     "Annual national total operating surplus in thousand Saudi riyals. 2010-2017 totals are the sum of the GASTAT "
     "API's economic-activity sections over the three establishment-size classes (each section is checked against "
-    "its divisions); the API does not state its unit, but its scale matches the published totals. The 2025 total is "
-    "taken from the Structural Business Statistics 2025 summary."
+    "its divisions); the API does not state its unit, but its scale matches the published totals. The latest year "
+    "(2025) is the Total row of the sheet 'Operating Surplus by Economic Activity and Size' (sheet 6) of the newest "
+    "yearly Structural Business Statistics workbook on the GASTAT page, checked against its activity sections."
 )
 KPI08_ITR_NOTE = (
     "Extracted from the newest monthly GASTAT ITR workbook linked on the GASTAT goods-trade statistics page "
@@ -617,8 +620,8 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             url = GASTAT_KPI25_API_URL
             source_page_url = GASTAT_KPI25_SOURCE_PAGE
             route = (
-                f"GASTAT annual operating-surplus API: {url}; "
-                f"2025 total from: {GASTAT_KPI25_REPORT_URL}"
+                f"GASTAT annual operating-surplus API: {url}; newest yearly Structural Business Statistics "
+                f"workbook (sheet 'Operating Surplus by Economic Activity and Size') discovered from: {source_page_url}"
             )
             note = GASTAT_KPI25_NOTE
         elif kpi_id == "KPI_13":
@@ -1571,66 +1574,125 @@ def extract_gastat_operating_surplus(
     return facts
 
 
+def latest_sbs_workbook_url(page: bytes) -> str:
+    html = unescape(page.decode("utf-8", "replace"))
+    candidates: list[tuple[tuple[int, str], str]] = []
+    for href in re.findall(r'href=["\'](?:https://www\.stats\.gov\.sa)?(/documents/[^"\']+)["\']', html):
+        parts = href.split("?", 1)[0].split("/")
+        name = unquote(parts[4]) if len(parts) > 4 else ""
+        match = GASTAT_SBS_FILE.search(name)
+        if match and ".xlsx" in name.lower():
+            candidates.append(((int(match.group(1)), href.partition("?t=")[2]), urljoin("https://www.stats.gov.sa/", href)))
+    if not candidates:
+        raise ValueError("No yearly Structural Business Statistics workbook was found on the GASTAT page.")
+    return max(candidates)[1]
+
+
 def extract_gastat_operating_surplus_report(
     content: bytes,
-    source_url: str = GASTAT_KPI25_REPORT_URL,
+    source_url: str = GASTAT_KPI25_SOURCE_PAGE,
 ) -> list[dict[str, Any]]:
     try:
         workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
     except (BadZipFile, OSError, ValueError) as error:
         raise ValueError("GASTAT operating-surplus publication is not a valid Excel workbook.") from error
+
+    def text(cell: Any) -> str:
+        return re.sub(r"\s+", " ", str(cell)).strip() if cell is not None else ""
+
     try:
-        if "1" not in workbook.sheetnames:
-            raise ValueError("GASTAT operating-surplus publication is missing its summary sheet.")
-        rows = list(workbook["1"].iter_rows(values_only=True))
+        matches: list[tuple[str, int]] = []
+        for sheet in workbook.worksheets:
+            for row in sheet.iter_rows(max_row=8, values_only=True):
+                found = next(
+                    (m for cell in row if (m := GASTAT_KPI25_SHEET_TITLE.fullmatch(text(cell)))), None
+                )
+                if found:
+                    matches.append((sheet.title, int(found.group(1))))
+                    break
+        if len(matches) != 1:
+            raise ValueError(
+                "GASTAT Structural Business Statistics workbook must contain exactly one "
+                f"'Operating Surplus by Economic Activity and Size' sheet (found {len(matches)})."
+            )
+        sheet_name, year = matches[0]
+        rows = list(workbook[sheet_name].iter_rows(values_only=True))
     finally:
         workbook.close()
 
-    title = " ".join(
-        str(value)
-        for row in rows
-        for value in row
-        if isinstance(value, str)
-    )
-    year_match = re.search(r"Structural Business Statistics\s+(20\d{2})", title, re.IGNORECASE)
-    if not year_match:
-        raise ValueError("GASTAT operating-surplus publication has no identifiable reference year.")
-    year = int(year_match.group(1))
-
-    total_rows = [
-        row for row in rows
-        if len(row) > 4 and str(row[4]).strip().casefold() == "total operating surplus"
-    ]
-    if len(total_rows) != 1:
-        raise ValueError("GASTAT operating-surplus publication must contain one total summary value.")
-    value = total_rows[0][2]
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-        raise ValueError("GASTAT operating-surplus publication has an invalid total value.")
-    if not any(
-        isinstance(cell, str) and "thousands of riyals" in cell.casefold()
-        for row in rows
-        for cell in row
-    ):
+    file_year = GASTAT_SBS_FILE.search(unquote(source_url))
+    if file_year and int(file_year.group(1)) != year:
+        raise ValueError(
+            f"GASTAT operating-surplus sheet is for {year} but its workbook is for {file_year.group(1)}."
+        )
+    if not any("thousand sr" in text(cell).casefold() for row in rows[:8] for cell in row):
         raise ValueError("GASTAT operating-surplus publication does not identify its unit.")
 
-    annual_change = total_rows[0][3]
-    change_note = (
-        f" Reported annual change: {float(annual_change) * 100:.2f}%."
-        if isinstance(annual_change, (int, float)) and not isinstance(annual_change, bool)
-        and math.isfinite(float(annual_change))
-        else ""
+    header = next(
+        (index for index, row in enumerate(rows[:12]) if sum(text(cell) == "Total" for cell in row) == 1), None
     )
-    fact = make_annual_fact(
+    if header is None:
+        raise ValueError(f"GASTAT sheet {sheet_name} has no Total column.")
+    total_column = next(column for column, cell in enumerate(rows[header]) if text(cell) == "Total")
+    code_column = next(
+        (column for row in rows[:header + 1] for column, cell in enumerate(row) if text(cell) == "Code"), None
+    )
+    if code_column is None or total_column < 2:
+        raise ValueError(f"GASTAT sheet {sheet_name} has an unexpected column layout.")
+
+    def number(row: tuple[Any, ...], column: int, label: str) -> float:
+        value = row[column] if column < len(row) else None
+        if text(value) in {"", "-"}:
+            return 0.0
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"GASTAT sheet {sheet_name} has an invalid value for {label}: {value!r}.")
+        return float(value)
+
+    sections: dict[str, float] = {}
+    division_sums: dict[str, float] = {}
+    current: str | None = None
+    total_row: tuple[Any, ...] | None = None
+    for row in rows[header + 1:]:
+        code = text(row[code_column]) if code_column < len(row) else ""
+        if re.fullmatch(r"[A-Z]", code):
+            if code in sections:
+                raise ValueError(f"GASTAT sheet {sheet_name} repeats section {code}.")
+            current = code
+            sections[code] = number(row, total_column, f"section {code}")
+            division_sums[code] = 0.0
+        elif code.isdigit() and current:
+            division_sums[current] += number(row, total_column, f"division {code}")
+        elif not code and any(text(cell) == "Total" for cell in row):
+            total_row = row
+            break
+    if total_row is None or not sections:
+        raise ValueError(f"GASTAT sheet {sheet_name} has no activity sections and Total row.")
+
+    total = number(total_row, total_column, "Total")
+    tolerance = max(1.0, abs(total) * 1e-9)
+    for code, value in sections.items():
+        if abs(division_sums[code] - value) > tolerance:
+            raise ValueError(f"GASTAT operating-surplus divisions of section {code} do not sum to the section value.")
+    if abs(sum(sections.values()) - total) > tolerance:
+        raise ValueError("GASTAT operating-surplus activity sections do not sum to the Total row.")
+    size_parts = number(total_row, total_column - 2, "small and medium") + number(total_row, total_column - 1, "large")
+    if abs(size_parts - total) > tolerance:
+        raise ValueError("GASTAT operating-surplus size classes do not sum to the Total row.")
+    if total <= 0:
+        raise ValueError("GASTAT operating-surplus Total is not positive.")
+
+    return [make_annual_fact(
         "KPI_25",
         year,
-        float(value),
+        total,
         "thousand SR",
-        f"GASTAT Structural Business Statistics {year} - Total Operating Surplus",
+        f"GASTAT Structural Business Statistics {year} - Operating Surplus by Economic Activity and Size "
+        f"(sheet {sheet_name}) - Total",
         source_url,
-        "Overall national total from the Statistical Indicators Summary; the publication reports financial "
-        f"indicators in thousands of Saudi riyals.{change_note}",
-    )
-    return [fact]
+        f"Total row of sheet {sheet_name}, checked against the {len(sections)} economic-activity sections, their "
+        "divisions and the two establishment-size classes; the publication reports financial indicators in "
+        "thousand Saudi riyals.",
+    )]
 
 
 def extract_datasaudi_pmi(content: bytes) -> list[dict[str, Any]]:
@@ -3229,10 +3291,12 @@ class MartService:
         except (OSError, ValueError, KeyError, IndexError) as error:
             errors["KPI_01"] = str(error)
 
+        sbs_url = ""
         try:
             operating_surplus = extract_gastat_operating_surplus(fetch(GASTAT_KPI25_API_URL))
+            sbs_url = latest_sbs_workbook_url(download_bytes(GASTAT_KPI25_SOURCE_PAGE))
             operating_surplus.extend(
-                extract_gastat_operating_surplus_report(fetch(GASTAT_KPI25_REPORT_URL))
+                extract_gastat_operating_surplus_report(fetch(sbs_url), sbs_url)
             )
             extracted["KPI_25"] = operating_surplus
             notes["KPI_25"] = GASTAT_KPI25_NOTE
@@ -3380,7 +3444,8 @@ class MartService:
                 if kpi_id == "KPI_25" and kpi_id in successful:
                     item["API_or_DataRoute"] = (
                         f"GASTAT annual operating-surplus API: {GASTAT_KPI25_API_URL}; "
-                        f"2025 total from: {GASTAT_KPI25_REPORT_URL}"
+                        f"Structural Business Statistics workbook (sheet 'Operating Surplus by Economic Activity "
+                        f"and Size'): {sbs_url}"
                     )
                 if kpi_id == "KPI_01" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"GASTAT quarterly Foreign Direct Investment workbook: {fdi_url}"

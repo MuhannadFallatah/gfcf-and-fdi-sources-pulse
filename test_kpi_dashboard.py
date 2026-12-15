@@ -29,7 +29,6 @@ from kpi_dashboard import (
     DATASAUDI_CAPEX_URL,
     GASTAT_BCI_SOURCE_PAGE,
     GASTAT_KPI25_API_URL,
-    GASTAT_KPI25_REPORT_URL,
     GASTAT_KPI25_SOURCE_PAGE,
     MOF_BUDGET_PERFORMANCE_PAGE,
     MOF_CAPEX_REPORT_PAGES,
@@ -45,6 +44,7 @@ from kpi_dashboard import (
     extract_business_confidence,
     extract_gastat_operating_surplus,
     extract_gastat_operating_surplus_report,
+    latest_sbs_workbook_url,
     extract_datasaudi_capex,
     extract_mof_quarterly_capex,
     mof_quarterly_capex_report_urls,
@@ -1345,41 +1345,97 @@ class GastatOperatingSurplusTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "repeats"):
             extract_gastat_operating_surplus(self._api_payload([*complete, ("A", "1", 2017, 10.0)]))
 
-    def test_extracts_2025_total_and_published_unit_from_report(self) -> None:
+    @staticmethod
+    def _sbs_workbook(*, year=2025, sheet="6", total=20.0, section_b=15.0, unit="Thousand SR", with_decoys=False) -> bytes:
         workbook = Workbook()
-        sheet = workbook.active
-        sheet.title = "1"
-        sheet["B5"] = "Statistical Indicators Summary for Structural Business Statistics 2025"
-        sheet["C14"] = 2542193135.010106
-        sheet["D14"] = -0.0006003628493234669
-        sheet["E14"] = "Total Operating Surplus"
-        sheet["E18"] = "Financial indicators are presented in thousands of Riyals"
+        if with_decoys:
+            decoy = workbook.active
+            decoy.title = "6"
+            decoy.append([])
+            decoy.append([])
+            decoy.append(["إجمالي تكوين رأس المال الثابت"])
+            decoy.append([f"Gross Fixed Capital Formation by Economic Activity {year}"])
+            growth = workbook.create_sheet("5.1")
+            growth.append([None])
+            growth.append([None])
+            growth.append(["النمو السنوي لفائض التشغيل"])
+            growth.append([f"Annual Growth of Operating Surplus by Economic Activity and Size {year}"])
+            sheet_ = workbook.create_sheet(sheet if sheet != "6" else "5")
+        else:
+            sheet_ = workbook.active
+            sheet_.title = sheet
+        sheet_.append([])
+        sheet_.append([])
+        sheet_.append(["فائض التشغيل حسب النشاط الاقتصادي وحجم المنشأة"])
+        sheet_.append([f"Operating Surplus by Economic Activity and Size {year}"])
+        sheet_.append([f"( آلاف الريالات    {unit})"])
+        sheet_.append([])
+        sheet_.append(["الرمز", "النشاط", "*منشآت", "كبيرة", "الإجمالي", "Economic activity", "Code"])
+        sheet_.append([None, None, "Micro, small and medium establishments*", "Large establishments**", "Total"])
+        sheet_.append(["ب", "التعدين", 5.0, 10.0, section_b, "Mining", "B"])
+        sheet_.append(["5", "الفحم", 2.0, "-", 2.0, "Coal", "5"])
+        sheet_.append(["6", "النفط", 3.0, 10.0, 13.0, "Oil", "6"])
+        sheet_.append(["ج", "الصناعة", 1.0, 4.0, 5.0, "Manufacturing", "C"])
+        sheet_.append(["10", "الغذاء", 1.0, 4.0, 5.0, "Food", "10"])
+        sheet_.append(["الإجمالي", None, 6.0, 14.0, total, "Total"])
+        sheet_.append(["*منشآت متناهية الصغر"])
         content = BytesIO()
         workbook.save(content)
+        return content.getvalue()
 
-        facts = extract_gastat_operating_surplus_report(content.getvalue())
+    SBS_URL = "https://www.stats.gov.sa/documents/20117/2435267/Structural+Business+Statistics+2025.xlsx/uuid?t=1"
+
+    def test_extracts_the_total_row_of_the_operating_surplus_sheet(self) -> None:
+        facts = extract_gastat_operating_surplus_report(self._sbs_workbook(), self.SBS_URL)
 
         self.assertEqual(len(facts), 1)
         fact = facts[0]
-        self.assertEqual(
-            (fact["Year"], fact["Value"], fact["Unit"]),
-            (2025, 2542193135.010106, "thousand SR"),
-        )
-        self.assertEqual(fact["PeriodEnd"], "2025-12-31")
-        self.assertIn("annual change: -0.06%", fact["SourceNote"])
+        self.assertEqual((fact["Year"], fact["Value"], fact["Unit"]), (2025, 20.0, "thousand SR"))
+        self.assertEqual((fact["KPI_ID"], fact["MonthName"], fact["PeriodEnd"]), ("KPI_25", "Annual", "2025-12-31"))
+        self.assertEqual(fact["SourceURL"], self.SBS_URL)
+        self.assertIn("sheet 6", fact["SourceTable"])
 
-    def test_rejects_report_without_a_confirmed_unit(self) -> None:
-        workbook = Workbook()
-        sheet = workbook.active
-        sheet.title = "1"
-        sheet["B5"] = "Structural Business Statistics 2025"
-        sheet["C14"] = 10
-        sheet["E14"] = "Total Operating Surplus"
-        content = BytesIO()
-        workbook.save(content)
+    def test_finds_the_sheet_by_its_title_and_ignores_similar_sheets(self) -> None:
+        facts = extract_gastat_operating_surplus_report(self._sbs_workbook(with_decoys=True), self.SBS_URL)
 
+        self.assertEqual((facts[0]["Value"], facts[0]["SourceTable"].count("sheet 5")), (20.0, 1))
+
+    def test_rejects_unreconciled_unlabelled_or_mismatched_publications(self) -> None:
+        with self.assertRaisesRegex(ValueError, "sections do not sum to the Total row"):
+            extract_gastat_operating_surplus_report(self._sbs_workbook(total=25.0), self.SBS_URL)
+        with self.assertRaisesRegex(ValueError, "divisions of section B do not sum"):
+            extract_gastat_operating_surplus_report(self._sbs_workbook(section_b=18.0, total=23.0), self.SBS_URL)
         with self.assertRaisesRegex(ValueError, "does not identify its unit"):
-            extract_gastat_operating_surplus_report(content.getvalue())
+            extract_gastat_operating_surplus_report(self._sbs_workbook(unit="Million SR"), self.SBS_URL)
+        with self.assertRaisesRegex(ValueError, "workbook is for 2024"):
+            extract_gastat_operating_surplus_report(
+                self._sbs_workbook(), self.SBS_URL.replace("Statistics+2025", "Statistics+2024")
+            )
+        no_sheet = Workbook()
+        no_sheet.active.append(["Gross Fixed Capital Formation by Economic Activity 2025"])
+        content = BytesIO()
+        no_sheet.save(content)
+        with self.assertRaisesRegex(ValueError, "exactly one 'Operating Surplus"):
+            extract_gastat_operating_surplus_report(content.getvalue(), self.SBS_URL)
+        with self.assertRaisesRegex(ValueError, "not a valid Excel workbook"):
+            extract_gastat_operating_surplus_report(b"not a workbook", self.SBS_URL)
+
+    def test_discovery_picks_the_newest_yearly_workbook_and_skips_sector_files(self) -> None:
+        page = (
+            '<a href="/documents/20117/2435267/Structural_Business_Statistics_2023.xlsx_fixed_1/a?t=1"></a>'
+            '<a href="/documents/20117/2435267/Structural+Business+Statistics+2025+EN.pdf/b?t=2"></a>'
+            '<a href="/documents/20117/2435267/industrial_activities_during_2024_(1).xlsx_fixed_2/c?t=3"></a>'
+            '<a href="/documents/20117/2435267/Structural_Business_Statistics_for_Other_Services_Activities_2026.xlsx/d?t=4"></a>'
+            '<a href="/documents/20117/2435267/%E2%80%8F%E2%80%8FStructural+Business+Statistics+2025.xlsx/e?t=5"></a>'
+            '<a href="/documents/20117/2435267/Structural_Business_Statistics_2024_%281%29.xlsx_fixed_3/f?t=6"></a>'
+        ).encode("utf-8")
+
+        self.assertEqual(
+            latest_sbs_workbook_url(page),
+            "https://www.stats.gov.sa/documents/20117/2435267/%E2%80%8F%E2%80%8FStructural+Business+Statistics+2025.xlsx/e?t=5",
+        )
+        with self.assertRaisesRegex(ValueError, "No yearly Structural Business Statistics workbook"):
+            latest_sbs_workbook_url(b'<a href="/documents/20117/2435267/Annual.xlsx/x"></a>')
 
     def test_metadata_registers_api_and_publication_sources(self) -> None:
         catalog = [{"KPI_ID": "KPI_25"}]
@@ -1389,8 +1445,10 @@ class GastatOperatingSurplusTests(unittest.TestCase):
 
         self.assertEqual(catalog[0]["Source"], "General Authority for Statistics (GASTAT)")
         self.assertEqual(catalog[0]["SourceURL"], GASTAT_KPI25_SOURCE_PAGE)
+        self.assertIn("delta=10&start=1", GASTAT_KPI25_SOURCE_PAGE)
         self.assertEqual(catalog[0]["Frequency_or_TimeFrame"], "Yearly")
         self.assertIn(GASTAT_KPI25_API_URL, catalog[0]["API_or_DataRoute"])
+        self.assertIn(GASTAT_KPI25_SOURCE_PAGE, catalog[0]["API_or_DataRoute"])
         self.assertEqual(
             catalog[0]["ExtractionStatus"],
             "Live API and publication extraction configured",
@@ -1424,7 +1482,7 @@ class GastatOperatingSurplusTests(unittest.TestCase):
         finally:
             exported.close()
 
-    def test_live_refresh_combines_api_facts_and_2025_report_total(self) -> None:
+    def test_live_refresh_combines_api_facts_and_the_discovered_sheet_total(self) -> None:
         api_payload = {
             "value": [
                 {
@@ -1439,18 +1497,11 @@ class GastatOperatingSurplusTests(unittest.TestCase):
                 }
             ]
         }
-        workbook = Workbook()
-        sheet = workbook.active
-        sheet.title = "1"
-        sheet["B5"] = "Statistical Indicators Summary for Structural Business Statistics 2025"
-        sheet["C14"] = 2542193135.010106
-        sheet["E14"] = "Total Operating Surplus"
-        sheet["E18"] = "Financial indicators are presented in thousands of Riyals"
-        report_bytes = BytesIO()
-        workbook.save(report_bytes)
+        workbook_url = "https://www.stats.gov.sa/documents/20117/2435267/Structural+Business+Statistics+2025.xlsx/uuid?t=1"
         responses = {
             GASTAT_KPI25_API_URL: json.dumps(api_payload).encode("utf-8"),
-            GASTAT_KPI25_REPORT_URL: report_bytes.getvalue(),
+            GASTAT_KPI25_SOURCE_PAGE: f'<a href="{workbook_url}"></a>'.encode("utf-8"),
+            workbook_url: self._sbs_workbook(),
         }
 
         def fake_download(url: str) -> bytes:
@@ -1467,13 +1518,13 @@ class GastatOperatingSurplusTests(unittest.TestCase):
 
         facts = service.facts_for("KPI_25")
         self.assertEqual({fact["Year"] for fact in facts}, {2017, 2025})
-        self.assertEqual(
-            next(fact for fact in facts if fact["Year"] == 2025)["Value"],
-            2542193135.010106,
-        )
+        latest = next(fact for fact in facts if fact["Year"] == 2025)
+        self.assertEqual((latest["Value"], latest["SourceURL"]), (20.0, workbook_url))
         status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_25")
         self.assertEqual(status["refreshStatus"], "green")
         self.assertEqual(status["latestObservation"], "2025-12-31")
+        route = next(item for item in service._data["catalog"] if item["KPI_ID"] == "KPI_25")["API_or_DataRoute"]
+        self.assertIn(workbook_url, route)
 
 
 class GastatStsFileTests(unittest.TestCase):
