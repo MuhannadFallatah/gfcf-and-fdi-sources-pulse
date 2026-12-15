@@ -120,17 +120,16 @@ KPI 1, Foreign Direct Investment (FDI) [Actual], uses the newest quarterly GASTA
 discovered at each refresh. It stores actual quarterly inflows, outflows and net flows (SAR million) as three
 fact rows per quarter (`SourceTable` identifies the measure); the newest workbook starts in 2023, a single-starred
 quarter is flagged preliminary, and the refresh rejects a quarter whose net flows do not equal inflows less outflows.
-KPI 25 holds the annual national total operating surplus in thousand Saudi riyals: 2010-2017 totals are summed
-from the GASTAT Operating Surplus Value API (economic-activity sections over the three establishment-size
-classes, each section checked against its divisions; the API does not state its unit, which is inferred from the
-published totals), and the latest year (2025) is the Total row of the sheet "Operating Surplus by Economic Activity
-and Size" (sheet 6) of the newest yearly "Structural Business Statistics" workbook, which is discovered by file name
-on the GASTAT [statistics page](https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038&delta=10&start=1)
-at each refresh (a newer year's workbook is picked up automatically). The sheet is found by its title because its
-number changes between years, and the refresh rejects a workbook whose Total does not equal its 17 activity
-sections, their divisions and the small/medium plus large size classes. There are no values for 2018-2024; the nine
-facts are in the workbook's `25_KPI` sheet, with no activity or size breakdown.
-See the [GASTAT statistics page](https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038).
+KPI 25 holds the annual national total operating surplus in thousand Saudi riyals, read entirely from the newest
+yearly "Structural Business Statistics" workbook, which is discovered by file name on the GASTAT
+[statistics page](https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038&delta=10&start=1) at each
+refresh (a newer year's workbook is picked up automatically). The latest year (2025) is the Total row of the sheet
+"Operating Surplus by Economic Activity and Size" (sheet 6), and the earlier years (2019-2024) are the Total columns
+of the same workbook's time-series sheet (sheet 11). The sheets are found by their titles because their numbers
+change between years. Each year's total must equal its 17 activity sections, their divisions and the small/medium
+plus large size classes, and the time series must agree with sheet 6 for the latest year; otherwise the refresh is
+rejected and the last good values are kept. The earlier GASTAT API series (2010-2017) is no longer used, so there
+are no values before 2019; the seven facts are in the workbook's `25_KPI` sheet, with no activity or size breakdown.
 KPI 26, Credit Facilities to SMEs (% Share) / Ø­Ø¬Ù… Ø§Ù„ØªØ³Ù‡ÙŠÙ„Ø§Øª Ø§Ù„Ù…Ù‚Ø¯Ù…Ø© Ù„Ù„Ù…Ù†Ø´Ø¢Øª Ø§Ù„ØµØºÙŠØ±Ø© ÙˆØ§Ù„Ù…ØªÙˆØ³Ø·Ø© ÙˆÙ…ØªÙ†Ø§Ù‡ÙŠØ© Ø§Ù„ØµØºØ±,
 uses Table 14 (sheet `14`) of the newest SAMA
 [Monthly Bulletin Statistics](https://www.sama.gov.sa/en-US/Statistics/Pages/MonthlyStatistics.aspx)

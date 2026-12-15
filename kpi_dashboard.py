@@ -122,13 +122,14 @@ GASTAT_KPI01_NOTE = (
 GASTAT_KPI25_SOURCE_PAGE = (
     "https://www.stats.gov.sa/en/statistics-tabs?tab=436312&category=123038&delta=10&start=1"
 )
-# The API returns only 1,000 rows unless a larger $top is requested.
-GASTAT_KPI25_API_URL = "https://api.stats.gov.sa/v1/stats/DPV_IB_YEAR_EFIB010205?$top=5000"
 # Yearly workbooks are named "Structural Business Statistics <year>"; the sector-specific files
 # ("... for Industrial Activities 2024") do not match because the year must follow "Statistics".
 GASTAT_SBS_FILE = re.compile(r"Structural[_+ ]Business[_+ ]Statistics[_+ ]((?:19|20)\d{2})(?!\d)", re.IGNORECASE)
 GASTAT_KPI25_SHEET_TITLE = re.compile(
     r"Operating Surplus by Economic Activity and Size\s+((?:19|20)\d{2})\s*\*?", re.IGNORECASE
+)
+GASTAT_KPI25_SERIES_TITLE = re.compile(
+    r"Time Series of Operating Surplus by Economic Activity and (?:Establishment )?Size\s*\*?", re.IGNORECASE
 )
 GASTAT_TOTAL_EXPORTS_REPORT_URL = (
     "https://database.stats.gov.sa/Build_Reports/main/home/build-report?reportData=9516298&fetchSavedSlice=true"
@@ -149,11 +150,11 @@ GASTAT_BCI_NOTE = (
     "of the newest GASTAT publication workbook. Rates are converted from ratios to percent."
 )
 GASTAT_KPI25_NOTE = (
-    "Annual national total operating surplus in thousand Saudi riyals. 2010-2017 totals are the sum of the GASTAT "
-    "API's economic-activity sections over the three establishment-size classes (each section is checked against "
-    "its divisions); the API does not state its unit, but its scale matches the published totals. The latest year "
-    "(2025) is the Total row of the sheet 'Operating Surplus by Economic Activity and Size' (sheet 6) of the newest "
-    "yearly Structural Business Statistics workbook on the GASTAT page, checked against its activity sections."
+    "Annual national total operating surplus in thousand Saudi riyals, read entirely from the newest yearly "
+    "Structural Business Statistics workbook on the GASTAT page: the latest year (2025) is the Total row of the sheet "
+    "'Operating Surplus by Economic Activity and Size' (sheet 6) and earlier years (2019 onward) are the Total "
+    "columns of the workbook's time-series sheet (sheet 11). Every total is checked against its activity sections, "
+    "their divisions and the small/medium plus large size classes."
 )
 KPI08_ITR_NOTE = (
     "Extracted from the newest monthly GASTAT ITR workbook linked on the GASTAT goods-trade statistics page "
@@ -617,11 +618,11 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             route = f"Newest monthly GASTAT Business Confidence Index workbook from: {source_page_url}"
             note = GASTAT_BCI_NOTE
         elif kpi_id == "KPI_25":
-            url = GASTAT_KPI25_API_URL
+            url = sources.get(kpi_id, {}).get("ExtractedDataURL") or GASTAT_KPI25_SOURCE_PAGE
             source_page_url = GASTAT_KPI25_SOURCE_PAGE
             route = (
-                f"GASTAT annual operating-surplus API: {url}; newest yearly Structural Business Statistics "
-                f"workbook (sheet 'Operating Surplus by Economic Activity and Size') discovered from: {source_page_url}"
+                "Newest yearly Structural Business Statistics workbook (sheet 'Operating Surplus by Economic "
+                f"Activity and Size' and the time-series sheet) discovered from: {source_page_url}"
             )
             note = GASTAT_KPI25_NOTE
         elif kpi_id == "KPI_13":
@@ -657,8 +658,8 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             "Access_Caveat": (
                 "Quarterly MOF budget-performance reports are available from Q1 2022; earlier quarters are not included."
                 if kpi_id == "KPI_16_1" else
-                "The GASTAT API does not declare its unit; thousand SR is inferred from the published totals. "
-                "No totals are available for 2018-2024."
+                "The Structural Business Statistics workbooks start in 2019, so no earlier years are loaded; the "
+                "figures are in thousand SR as stated in the workbook."
                 if kpi_id == "KPI_25" else
                 "Bulletins before Q1 2024 use a different layout and are not loaded."
                 if kpi_id == "KPI_35" else
@@ -692,8 +693,8 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             item.update({
                 "Source": "General Authority for Statistics (GASTAT)",
                 "Frequency_or_TimeFrame": "Yearly",
-                "APIMatchStatus": "Verified official API and 2025 publication",
-                "ExtractionStatus": "Live API and publication extraction configured",
+                "APIMatchStatus": "Verified official yearly Structural Business Statistics workbook",
+                "ExtractionStatus": "Live workbook extraction configured",
             })
         if kpi_id == "KPI_02":
             item.update({
@@ -759,8 +760,7 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "Live API extraction configured" if kpi_id == "KPI_16"
                 else "Live quarterly report extraction configured" if kpi_id == "KPI_16_1"
                 else "Live workbook extraction configured" if kpi_id == "KPI_21"
-                else "Live API and publication extraction configured" if kpi_id == "KPI_25"
-                else "Live workbook extraction configured" if kpi_id in {"KPI_01", "KPI_02_1", "KPI_26"}
+                else "Live workbook extraction configured" if kpi_id in {"KPI_01", "KPI_02_1", "KPI_25", "KPI_26"}
                 else "Live PDF extraction configured" if kpi_id == "KPI_35"
                 else "Refresh paused by request" if kpi_id in PAUSED_KPI_IDS
                 else "Extracted"
@@ -1492,88 +1492,6 @@ def make_annual_fact(
     return fact
 
 
-def extract_gastat_operating_surplus(
-    content: bytes,
-    source_url: str = GASTAT_KPI25_API_URL,
-) -> list[dict[str, Any]]:
-    try:
-        payload = json.loads(content)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError("GASTAT operating-surplus response is not valid JSON.") from error
-    if not isinstance(payload, dict):
-        raise ValueError("GASTAT operating-surplus response must be a JSON object.")
-    rows = payload.get("value")
-    if not isinstance(rows, list) or not rows:
-        raise ValueError("GASTAT operating-surplus response contains no observations.")
-
-    values: dict[tuple[int, str, str], float] = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            raise ValueError("GASTAT operating-surplus response contains an invalid observation.")
-        year = row.get("YEAR_TIME")
-        activity = row.get("ECONOMIC_ACTIVITIES_CODE")
-        size = row.get("EMPLOYEES_CLASS_SIZE_CODE")
-        value = row.get("OPERATING_SURPLUS_OBSV")
-        if isinstance(year, bool) or not isinstance(year, int) or not 1900 <= year <= 2200:
-            raise ValueError(f"GASTAT operating-surplus response has an invalid year: {year!r}.")
-        if not all(isinstance(item, str) and item.strip() for item in (activity, size)):
-            raise ValueError(f"GASTAT operating-surplus response has invalid dimensions for {year}.")
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-            raise ValueError(
-                f"GASTAT operating-surplus response has an invalid value for {year}, "
-                f"activity {activity!r}, size {size!r}."
-            )
-        activity, size = activity.strip(), size.strip()
-        # The API's "TOT" rows repeat the section values instead of giving a national total.
-        if activity == "TOT":
-            continue
-        key = (year, size, activity)
-        if key in values:
-            raise ValueError(
-                f"GASTAT operating-surplus response repeats {year}, activity {activity!r}, size {size!r}."
-            )
-        values[key] = float(value)
-
-    sections = sorted({activity for _, _, activity in values if len(activity) == 1})
-    sizes = sorted({size for _, size, _ in values})
-    if not sections:
-        raise ValueError("GASTAT operating-surplus response contains no economic-activity sections.")
-    division_sums: dict[tuple[int, str, str], float] = {}
-    for (year, size, activity), value in values.items():
-        if len(activity) > 1:
-            key = (year, size, activity[0])
-            division_sums[key] = division_sums.get(key, 0.0) + value
-
-    facts: list[dict[str, Any]] = []
-    for year in sorted({year for year, _, _ in values}):
-        total = 0.0
-        for size in sizes:
-            for section in sections:
-                value = values.get((year, size, section))
-                if value is None:
-                    raise ValueError(
-                        f"GASTAT operating-surplus response is incomplete: no section {section!r}, "
-                        f"size {size!r} value for {year}."
-                    )
-                divisions = division_sums.get((year, size, section))
-                if divisions is not None and abs(divisions - value) > max(1.0, abs(value) * 1e-9):
-                    raise ValueError(
-                        f"GASTAT operating-surplus divisions for {year}, section {section!r}, size {size!r} "
-                        "do not sum to the section value."
-                    )
-                total += value
-        facts.append(make_annual_fact(
-            "KPI_25",
-            year,
-            total,
-            "thousand SR",
-            "GASTAT Annual Operating Surplus - Total (sum of economic-activity sections and size classes)",
-            source_url,
-            GASTAT_KPI25_NOTE,
-        ))
-    return facts
-
-
 def latest_sbs_workbook_url(page: bytes) -> str:
     html = unescape(page.decode("utf-8", "replace"))
     candidates: list[tuple[tuple[int, str], str]] = []
@@ -1601,46 +1519,42 @@ def extract_gastat_operating_surplus_report(
         return re.sub(r"\s+", " ", str(cell)).strip() if cell is not None else ""
 
     try:
-        matches: list[tuple[str, int]] = []
+        single: list[tuple[str, int]] = []
+        series: list[str] = []
         for sheet in workbook.worksheets:
             for row in sheet.iter_rows(max_row=8, values_only=True):
-                found = next(
-                    (m for cell in row if (m := GASTAT_KPI25_SHEET_TITLE.fullmatch(text(cell)))), None
-                )
+                cells = [text(cell) for cell in row]
+                found = next((m for cell in cells if (m := GASTAT_KPI25_SHEET_TITLE.fullmatch(cell))), None)
                 if found:
-                    matches.append((sheet.title, int(found.group(1))))
+                    single.append((sheet.title, int(found.group(1))))
                     break
-        if len(matches) != 1:
+                if any(GASTAT_KPI25_SERIES_TITLE.fullmatch(cell) for cell in cells):
+                    series.append(sheet.title)
+                    break
+        if len(single) != 1 or len(series) != 1:
             raise ValueError(
-                "GASTAT Structural Business Statistics workbook must contain exactly one "
-                f"'Operating Surplus by Economic Activity and Size' sheet (found {len(matches)})."
+                "GASTAT Structural Business Statistics workbook must contain exactly one 'Operating Surplus by "
+                f"Economic Activity and Size' sheet and one time-series sheet (found {len(single)} and {len(series)})."
             )
-        sheet_name, year = matches[0]
-        rows = list(workbook[sheet_name].iter_rows(values_only=True))
+        sheet_rows = {name: list(workbook[name].iter_rows(values_only=True)) for name in (single[0][0], series[0])}
     finally:
         workbook.close()
 
-    file_year = GASTAT_SBS_FILE.search(unquote(source_url))
-    if file_year and int(file_year.group(1)) != year:
-        raise ValueError(
-            f"GASTAT operating-surplus sheet is for {year} but its workbook is for {file_year.group(1)}."
+    def locate(rows: list[tuple[Any, ...]], sheet_name: str) -> tuple[int, list[int], int]:
+        if not any("thousand sr" in text(cell).casefold() for row in rows[:8] for cell in row):
+            raise ValueError(f"GASTAT sheet {sheet_name} does not identify its unit.")
+        header = next((index for index, row in enumerate(rows[:12]) if any(text(cell) == "Total" for cell in row)), None)
+        if header is None:
+            raise ValueError(f"GASTAT sheet {sheet_name} has no Total column.")
+        total_columns = [column for column, cell in enumerate(rows[header]) if text(cell) == "Total"]
+        code_column = next(
+            (column for row in rows[:header + 1] for column, cell in enumerate(row) if text(cell) == "Code"), None
         )
-    if not any("thousand sr" in text(cell).casefold() for row in rows[:8] for cell in row):
-        raise ValueError("GASTAT operating-surplus publication does not identify its unit.")
+        if code_column is None or min(total_columns) < 2:
+            raise ValueError(f"GASTAT sheet {sheet_name} has an unexpected column layout.")
+        return header, total_columns, code_column
 
-    header = next(
-        (index for index, row in enumerate(rows[:12]) if sum(text(cell) == "Total" for cell in row) == 1), None
-    )
-    if header is None:
-        raise ValueError(f"GASTAT sheet {sheet_name} has no Total column.")
-    total_column = next(column for column, cell in enumerate(rows[header]) if text(cell) == "Total")
-    code_column = next(
-        (column for row in rows[:header + 1] for column, cell in enumerate(row) if text(cell) == "Code"), None
-    )
-    if code_column is None or total_column < 2:
-        raise ValueError(f"GASTAT sheet {sheet_name} has an unexpected column layout.")
-
-    def number(row: tuple[Any, ...], column: int, label: str) -> float:
+    def number(row: tuple[Any, ...], column: int, sheet_name: str, label: str) -> float:
         value = row[column] if column < len(row) else None
         if text(value) in {"", "-"}:
             return 0.0
@@ -1648,51 +1562,97 @@ def extract_gastat_operating_surplus_report(
             raise ValueError(f"GASTAT sheet {sheet_name} has an invalid value for {label}: {value!r}.")
         return float(value)
 
-    sections: dict[str, float] = {}
-    division_sums: dict[str, float] = {}
-    current: str | None = None
-    total_row: tuple[Any, ...] | None = None
-    for row in rows[header + 1:]:
-        code = text(row[code_column]) if code_column < len(row) else ""
-        if re.fullmatch(r"[A-Z]", code):
-            if code in sections:
-                raise ValueError(f"GASTAT sheet {sheet_name} repeats section {code}.")
-            current = code
-            sections[code] = number(row, total_column, f"section {code}")
-            division_sums[code] = 0.0
-        elif code.isdigit() and current:
-            division_sums[current] += number(row, total_column, f"division {code}")
-        elif not code and any(text(cell) == "Total" for cell in row):
-            total_row = row
-            break
-    if total_row is None or not sections:
-        raise ValueError(f"GASTAT sheet {sheet_name} has no activity sections and Total row.")
+    def reconciled_total(
+        rows: list[tuple[Any, ...]], sheet_name: str, header: int, code_column: int, total_column: int, year: int
+    ) -> float:
+        sections: dict[str, float] = {}
+        division_sums: dict[str, float] = {}
+        current: str | None = None
+        total_row: tuple[Any, ...] | None = None
+        for row in rows[header + 1:]:
+            code = text(row[code_column]) if code_column < len(row) else ""
+            if re.fullmatch(r"[A-Z]", code):
+                if code in sections:
+                    raise ValueError(f"GASTAT sheet {sheet_name} repeats section {code} for {year}.")
+                current = code
+                sections[code] = number(row, total_column, sheet_name, f"{year} section {code}")
+                division_sums[code] = 0.0
+            elif code.isdigit() and current:
+                division_sums[current] += number(row, total_column, sheet_name, f"{year} division {code}")
+            elif not code and any(text(cell) == "Total" for cell in row):
+                total_row = row
+                break
+        if total_row is None or not sections:
+            raise ValueError(f"GASTAT sheet {sheet_name} has no activity sections and Total row for {year}.")
+        total = number(total_row, total_column, sheet_name, f"{year} Total")
+        tolerance = max(1.0, abs(total) * 1e-9)
+        for code, value in sections.items():
+            if abs(division_sums[code] - value) > tolerance:
+                raise ValueError(
+                    f"GASTAT operating-surplus divisions of section {code} for {year} do not sum to the section value."
+                )
+        if abs(sum(sections.values()) - total) > tolerance:
+            raise ValueError(f"GASTAT operating-surplus activity sections for {year} do not sum to the Total row.")
+        size_parts = (
+            number(total_row, total_column - 2, sheet_name, f"{year} small and medium")
+            + number(total_row, total_column - 1, sheet_name, f"{year} large")
+        )
+        if abs(size_parts - total) > tolerance:
+            raise ValueError(f"GASTAT operating-surplus size classes for {year} do not sum to the Total row.")
+        if total <= 0:
+            raise ValueError(f"GASTAT operating-surplus Total for {year} is not positive.")
+        return total
 
-    total = number(total_row, total_column, "Total")
-    tolerance = max(1.0, abs(total) * 1e-9)
-    for code, value in sections.items():
-        if abs(division_sums[code] - value) > tolerance:
-            raise ValueError(f"GASTAT operating-surplus divisions of section {code} do not sum to the section value.")
-    if abs(sum(sections.values()) - total) > tolerance:
-        raise ValueError("GASTAT operating-surplus activity sections do not sum to the Total row.")
-    size_parts = number(total_row, total_column - 2, "small and medium") + number(total_row, total_column - 1, "large")
-    if abs(size_parts - total) > tolerance:
-        raise ValueError("GASTAT operating-surplus size classes do not sum to the Total row.")
-    if total <= 0:
-        raise ValueError("GASTAT operating-surplus Total is not positive.")
+    single_name, latest_year = single[0]
+    file_year = GASTAT_SBS_FILE.search(unquote(source_url))
+    if file_year and int(file_year.group(1)) != latest_year:
+        raise ValueError(
+            f"GASTAT operating-surplus sheet is for {latest_year} but its workbook is for {file_year.group(1)}."
+        )
+    rows = sheet_rows[single_name]
+    header, total_columns, code_column = locate(rows, single_name)
+    if len(total_columns) != 1:
+        raise ValueError(f"GASTAT sheet {single_name} has an unexpected column layout.")
+    latest_total = reconciled_total(rows, single_name, header, code_column, total_columns[0], latest_year)
 
-    return [make_annual_fact(
-        "KPI_25",
-        year,
-        total,
-        "thousand SR",
-        f"GASTAT Structural Business Statistics {year} - Operating Surplus by Economic Activity and Size "
-        f"(sheet {sheet_name}) - Total",
-        source_url,
-        f"Total row of sheet {sheet_name}, checked against the {len(sections)} economic-activity sections, their "
-        "divisions and the two establishment-size classes; the publication reports financial indicators in "
-        "thousand Saudi riyals.",
-    )]
+    series_name = series[0]
+    rows = sheet_rows[series_name]
+    header, total_columns, code_column = locate(rows, series_name)
+    totals: dict[int, float] = {}
+    for column in total_columns:
+        year = next(
+            (
+                int(text(row[position]))
+                for row in rows[:header]
+                for position in range(column - 2, column + 1)
+                if position < len(row) and re.fullmatch(r"(?:19|20)\d{2}", text(row[position]))
+            ),
+            None,
+        )
+        if year is None:
+            raise ValueError(f"GASTAT sheet {series_name} has a Total column without a year.")
+        if year in totals:
+            raise ValueError(f"GASTAT sheet {series_name} repeats {year}.")
+        totals[year] = reconciled_total(rows, series_name, header, code_column, column, year)
+    if latest_year not in totals or abs(totals[latest_year] - latest_total) > max(1.0, latest_total * 1e-9):
+        raise ValueError(
+            f"GASTAT time-series sheet {series_name} does not match sheet {single_name} for {latest_year}."
+        )
+
+    facts = []
+    for year in sorted(totals):
+        latest = year == latest_year
+        facts.append(make_annual_fact(
+            "KPI_25",
+            year,
+            latest_total if latest else totals[year],
+            "thousand SR",
+            f"GASTAT Structural Business Statistics {latest_year} - Operating Surplus by Economic Activity and Size "
+            + (f"(sheet {single_name}) - Total" if latest else f"time series (sheet {series_name}) - Total"),
+            source_url,
+            GASTAT_KPI25_NOTE,
+        ))
+    return facts
 
 
 def extract_datasaudi_pmi(content: bytes) -> list[dict[str, Any]]:
@@ -3293,12 +3253,8 @@ class MartService:
 
         sbs_url = ""
         try:
-            operating_surplus = extract_gastat_operating_surplus(fetch(GASTAT_KPI25_API_URL))
             sbs_url = latest_sbs_workbook_url(download_bytes(GASTAT_KPI25_SOURCE_PAGE))
-            operating_surplus.extend(
-                extract_gastat_operating_surplus_report(fetch(sbs_url), sbs_url)
-            )
-            extracted["KPI_25"] = operating_surplus
+            extracted["KPI_25"] = extract_gastat_operating_surplus_report(fetch(sbs_url), sbs_url)
             notes["KPI_25"] = GASTAT_KPI25_NOTE
         except (OSError, ValueError, KeyError, IndexError) as error:
             errors["KPI_25"] = str(error)
@@ -3384,9 +3340,7 @@ class MartService:
             if "KPI_21" in successful:
                 self._data["sources"].setdefault("KPI_21", {"KPI_ID": "KPI_21"})["ExtractedDataURL"] = bci_url
             if "KPI_25" in successful:
-                self._data["sources"].setdefault("KPI_25", {"KPI_ID": "KPI_25"})[
-                    "ExtractedDataURL"
-                ] = GASTAT_KPI25_API_URL
+                self._data["sources"].setdefault("KPI_25", {"KPI_ID": "KPI_25"})["ExtractedDataURL"] = sbs_url
             if "KPI_06" in successful:
                 self._data["sources"].setdefault("KPI_06", {"KPI_ID": "KPI_06"})["ExtractedDataURL"] = bulletin_url
             if "KPI_26" in successful:
@@ -3443,9 +3397,8 @@ class MartService:
                     item["API_or_DataRoute"] = f"GASTAT BCI workbook: {bci_url}"
                 if kpi_id == "KPI_25" and kpi_id in successful:
                     item["API_or_DataRoute"] = (
-                        f"GASTAT annual operating-surplus API: {GASTAT_KPI25_API_URL}; "
-                        f"Structural Business Statistics workbook (sheet 'Operating Surplus by Economic Activity "
-                        f"and Size'): {sbs_url}"
+                        "GASTAT Structural Business Statistics workbook (sheet 'Operating Surplus by Economic "
+                        f"Activity and Size' and the time-series sheet): {sbs_url}"
                     )
                 if kpi_id == "KPI_01" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"GASTAT quarterly Foreign Direct Investment workbook: {fdi_url}"
