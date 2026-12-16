@@ -76,6 +76,8 @@ from kpi_dashboard import (
     MC_NEWSLETTER_PAGE,
     DATASAUDI_PRIVATE_LENDING_URL,
     extract_gastat_gfcf,
+    extract_mof_annual_capex_budget,
+    MOF_ANNUAL_CAPEX_URL,
     extract_gastat_gdp_gfcf,
     latest_gdp_workbook_url,
     GASTAT_KPI02_1_SOURCE_PAGE,
@@ -933,6 +935,100 @@ class GastatGdpGfcfTests(unittest.TestCase):
         exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
         try:
             self.assertEqual(exported["KPI_02_1_GFCF_GDP_Publication"].max_row, 68)
+        finally:
+            exported.close()
+
+
+class MofAnnualCapexBudgetTests(unittest.TestCase):
+    @staticmethod
+    def _row(year, value, kind, category="Non-Financial Assets (CAPEX)", level="Non-Financial Assets", unit="Billion Riyals"):
+        return {
+            "Category": category, "Classification Level": level, "Classification": "Expenditures",
+            "Type": kind, "Year": year, "Unit": unit, "Value": value,
+        }
+
+    @classmethod
+    def _payload(cls, rows=None) -> bytes:
+        rows = rows if rows is not None else [
+            cls._row(2025, 168.5133149, "Actual "), cls._row(2026, 182.04, "Estimated"), cls._row(2027, 178.2, "Budget "),
+            cls._row(2027, 302.0, "Budget ", category="Expenses (OPEX)", level="Goods & Services"),
+        ]
+        return json.dumps({"fileName": "x.csv", "values": rows}).encode("utf-8")
+
+    def test_takes_only_budget_rows_of_capital_expenditure_in_sar_million(self) -> None:
+        facts = extract_mof_annual_capex_budget(self._payload())
+
+        self.assertEqual(len(facts), 1)
+        fact = facts[0]
+        self.assertEqual((fact["KPI_ID"], fact["Year"], fact["Value"], fact["Unit"]), ("KPI_36", 2027, 178200.0, "SAR million"))
+        self.assertEqual((fact["MonthName"], fact["PeriodStart"], fact["PeriodEnd"]), ("Annual", "2027-01-01", "2027-12-31"))
+        self.assertEqual((fact["ObservationStatus"], fact["SourceURL"]), ("Budget", MOF_ANNUAL_CAPEX_URL))
+
+    def test_keeps_every_announced_budget_year_in_order(self) -> None:
+        rows = [self._row(2028, 190.0, "Budget "), self._row(2027, 178.2, "Budget "), self._row(2027, 170.0, "Estimated")]
+        self.assertEqual(
+            [(f["Year"], f["Value"]) for f in extract_mof_annual_capex_budget(self._payload(rows))],
+            [(2027, 178200.0), (2028, 190000.0)],
+        )
+
+    def test_rejects_invalid_unit_value_repeats_and_missing_budget(self) -> None:
+        with self.assertRaisesRegex(ValueError, "not stated in SAR billions"):
+            extract_mof_annual_capex_budget(self._payload([self._row(2027, 1.0, "Budget ", unit="Million Riyals")]))
+        with self.assertRaisesRegex(ValueError, "unexpected classification level"):
+            extract_mof_annual_capex_budget(self._payload([self._row(2027, 1.0, "Budget ", level="Other")]))
+        with self.assertRaisesRegex(ValueError, "invalid value"):
+            extract_mof_annual_capex_budget(self._payload([self._row(2027, -5.0, "Budget ")]))
+        with self.assertRaisesRegex(ValueError, "repeats 2027"):
+            extract_mof_annual_capex_budget(self._payload([self._row(2027, 1.0, "Budget "), self._row(2027, 2.0, "Budget ")]))
+        with self.assertRaisesRegex(ValueError, "no capital expenditure budget"):
+            extract_mof_annual_capex_budget(self._payload([self._row(2026, 182.0, "Estimated")]))
+        with self.assertRaisesRegex(ValueError, "no observations"):
+            extract_mof_annual_capex_budget(json.dumps({"values": []}).encode("utf-8"))
+        with self.assertRaisesRegex(ValueError, "not valid JSON"):
+            extract_mof_annual_capex_budget(b"<html>")
+
+    def test_metadata_registers_the_dashboard_data_source(self) -> None:
+        catalog = [{"KPI_ID": "KPI_36"}]
+        sources = {}
+        apply_configured_source_metadata(catalog, sources)
+
+        self.assertEqual(catalog[0]["Source"], "Ministry of Finance (MOF)")
+        self.assertEqual((catalog[0]["Frequency_or_TimeFrame"], catalog[0]["SourceURL"]), ("Yearly", MOF_ANNUAL_CAPEX_URL))
+        self.assertIn("/en_US/", MOF_ANNUAL_CAPEX_URL)
+        self.assertEqual(sources["KPI_36"]["ExtractedDataURL"], MOF_ANNUAL_CAPEX_URL)
+
+    def test_live_refresh_adds_the_newest_budget_and_keeps_the_earlier_one(self) -> None:
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        rows = [self._row(2028, 190.0, "Budget "), self._row(2027, 178.2, "Estimated")]
+
+        def fake_download(url: str) -> bytes:
+            if url == MOF_ANNUAL_CAPEX_URL:
+                return self._payload(rows)
+            raise OSError("External source skipped in this focused refresh test.")
+
+        with (
+            patch("kpi_dashboard.download_bytes", side_effect=fake_download),
+            patch("kpi_dashboard.post_json", side_effect=OSError("External source skipped.")),
+        ):
+            service._extract_live_sources("2026-12-16T10:00:00+03:00")
+        self.assertEqual([f["Year"] for f in service.facts_for("KPI_36")], [2028])
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_36")
+        self.assertEqual((status["refreshStatus"], status["latestObservation"]), ("green", "2028-12-31"))
+
+        previous = [f for f in MartService(WORKBOOK_PATH, refresh_minutes=60).facts_for("KPI_36")]
+        service.retain_last_known_facts(previous)
+        self.assertEqual([(f["Year"], f["Value"]) for f in service.facts_for("KPI_36")], [(2027, 178200.0), (2028, 190000.0)])
+
+    def test_workbook_holds_the_2027_budget(self) -> None:
+        facts = [fact for fact in workbook_data(WORKBOOK_PATH)["facts"] if fact["KPI_ID"] == "KPI_36"]
+        self.assertEqual([(f["Year"], f["Value"], f["Unit"], f["ObservationStatus"]) for f in facts], [(2027, 178200.0, "SAR million", "Budget")])
+
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_36")
+        self.assertEqual((status["name"], status["frequency"], status["observationCount"]), ("Capital Expenditure Budget Announcement", "Yearly", 1))
+        exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
+        try:
+            self.assertEqual(exported["KPI_36_Capex_Budget"].max_row, 2)
         finally:
             exported.close()
 

@@ -1,7 +1,7 @@
 # GFCF and FDI Sources - Pulse â€” GitHub Pages
 
-This repository template provides a static dashboard for 24 Saudi KPI groups
-and 26 data series, including the separate quarterly MOF series KPI 16.1 and the GDP-publication series KPI 2.1,
+This repository template provides a static dashboard for 25 Saudi KPI groups
+and 27 data series, including the separate quarterly MOF series KPI 16.1 and the GDP-publication series KPI 2.1,
 plus a scheduled GitHub Actions job that extracts available official GASTAT
 workbooks and rebuilds the Excel and JSON downloads.
 
@@ -96,6 +96,13 @@ discovered on the Ministry's newsletter page at each refresh and merged into the
 seeded with 2024 Q1 to 2026 Q3. It stores the quarter-end total of existing commercial registrations (companies plus
 establishments) from the registrations infographic, and a quarter is accepted only when the two printed counts add up
 to the printed total. Bulletins before 2024 Q1 use a different layout and are not loaded.
+KPI 36, Capital Expenditure Budget Announcement, reads the Ministry of Finance budget dashboard's
+"Operational and Capital Expenditures" data (JSON, English version:
+`https://ncgrintegration-ncgr-prod.lfr.cloud/dashboard-data/en_US/expenditures/operational-capital`) and stores only
+the announced budget of the capital expenditure line (non-financial assets), one value per year, converted from SAR
+billions to SAR million; actual and estimated rows are ignored. It currently holds the 2027 budget (SAR 178,200 million).
+When a newer budget is announced, the earlier announcement is kept in the retained history, because the source then
+reclassifies that year as an estimate.
 KPI 28, Gross Domestic Savings Rate, is calculated from the same GASTAT national-accounts report as KPI 2
 (one download per refresh) as (GDP - gross final consumption expenditure) / GDP in percent, quarterly from 2010 Q1;
 GASTAT does not publish the rate itself, and the refresh rejects a quarter whose government and private
@@ -175,7 +182,7 @@ refresh. The exporter produces:
 - `docs/refresh-history/index.json` and one JSON log snapshot per workflow run
 - `docs/data/facts.json`
 - `docs/data/kpi/KPI_01.json`, `KPI_02.json`, `KPI_03.json` through `KPI_18.json`, plus `KPI_02_1.json`, `KPI_16_1.json`,
-  `KPI_21.json`, `KPI_25.json`, `KPI_26.json`, `KPI_27.json`, `KPI_28.json`, and `KPI_35.json`,
+  `KPI_21.json`, `KPI_25.json`, `KPI_26.json`, `KPI_27.json`, `KPI_28.json`, `KPI_35.json`, and `KPI_36.json`,
   and `docs/data/kpi/index.json`
 - `docs/data/Saudi_KPI_Extract.xlsx`
 - `docs/archive/index.json` and one `docs/archive/YYYY-MM-DD.json.gz` full snapshot per day

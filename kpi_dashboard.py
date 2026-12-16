@@ -54,6 +54,7 @@ ALLOWED_HOSTS = {
     "www.mof.gov.sa",
     "www.saudiexchange.sa",
     "mc.gov.sa",
+    "ncgrintegration-ncgr-prod.lfr.cloud",
 }
 GASTAT_DB_SELECT_URL = "https://database.stats.gov.sa/Build_Reports/flexmonster/select"
 GASTAT_IMPORTS_REPORT_URL = (
@@ -229,6 +230,19 @@ MOF_CAPEX_NOTE = (
     "Quarterly actual capital expenditures from MOF budget-performance reports, in SAR million. "
     "Quarterly reports are available from Q1 2022; the latest published quarter is selected for each year."
 )
+MOF_ANNUAL_CAPEX_URL = (
+    "https://ncgrintegration-ncgr-prod.lfr.cloud/dashboard-data/en_US/expenditures/operational-capital"
+)
+MOF_ANNUAL_CAPEX_CATEGORY = "Non-Financial Assets (CAPEX)"
+MOF_ANNUAL_CAPEX_LEVEL = "Non-Financial Assets"
+MOF_ANNUAL_CAPEX_UNIT = "Billion Riyals"
+MOF_ANNUAL_CAPEX_BUDGET_TYPE = "Budget"
+MOF_ANNUAL_CAPEX_NOTE = (
+    "Announced annual capital expenditure budget (non-financial assets) from the Ministry of Finance budget "
+    "dashboard's 'Operational and Capital Expenditures' data, converted from SAR billions to SAR million. Only "
+    "rows typed as budget are taken (actual and forecast rows are ignored); earlier announcements are retained "
+    "when a newer budget is announced."
+)
 INVESTING_CDS_URL = "https://www.investing.com/rates-bonds/saudi-arabia-cds-5-year-usd-historical-data"
 INVESTING_CDS_PAGE = "https://www.investing.com/rates-bonds/saudi-arabia-cds-5-year-usd"
 # KPIs whose live refresh is paused by request; their retained observations stay published.
@@ -357,6 +371,7 @@ KPI_NAMES_EN = {
     "KPI_27": "Bank lending to the private sector",
     "KPI_28": "Gross Domestic Savings Rate",
     "KPI_35": "Commercial registrations (total)",
+    "KPI_36": "Capital Expenditure Budget Announcement",
 }
 KPI_SHEET_SLUGS = {
     "KPI_01": "FDI_Actual",
@@ -385,6 +400,7 @@ KPI_SHEET_SLUGS = {
     "KPI_27": "Private_Bank_Lending",
     "KPI_28": "Domestic_Savings_Rate",
     "KPI_35": "Commercial_Registrations",
+    "KPI_36": "Capex_Budget",
 }
 MONTHS = {
     name.lower(): number
@@ -588,6 +604,11 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 f"discovered from: {source_page_url}"
             )
             note = GASTAT_KPI02_1_NOTE
+        elif kpi_id == "KPI_36":
+            url = MOF_ANNUAL_CAPEX_URL
+            source_page_url = MOF_ANNUAL_CAPEX_URL
+            route = f"Ministry of Finance budget dashboard data (JSON): {url}"
+            note = MOF_ANNUAL_CAPEX_NOTE
         elif kpi_id == "KPI_28":
             url = GASTAT_GFCF_REPORT_URL
             source_page_url = GASTAT_KPI28_SOURCE_PAGE
@@ -664,7 +685,10 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "Bulletins before Q1 2024 use a different layout and are not loaded."
                 if kpi_id == "KPI_35" else
                 "Values can differ from KPI 2, which reads GASTAT's database report; starred years are preliminary."
-                if kpi_id == "KPI_02_1" else None
+                if kpi_id == "KPI_02_1" else
+                "Annual figures only: the announced budget for each year, kept when a newer budget is announced. "
+                "Values are converted from SAR billions to SAR million."
+                if kpi_id == "KPI_36" else None
             ),
             "ExtractionNote": note,
         })
@@ -673,6 +697,13 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 "Source": "DataSaudi (Ministry of Finance)",
                 "Frequency_or_TimeFrame": "Quarterly",
                 "APIMatchStatus": "Verified API",
+                "ExtractionStatus": "Live API extraction configured",
+            })
+        if kpi_id == "KPI_36":
+            item.update({
+                "Source": "Ministry of Finance (MOF)",
+                "Frequency_or_TimeFrame": "Yearly",
+                "APIMatchStatus": "Verified official budget dashboard data",
                 "ExtractionStatus": "Live API extraction configured",
             })
         if kpi_id == "KPI_16_1":
@@ -757,7 +788,7 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
             "PrimarySourceURL": source_page_url,
             "ExtractedDataURL": url,
             "ExtractionStatus": (
-                "Live API extraction configured" if kpi_id == "KPI_16"
+                "Live API extraction configured" if kpi_id in {"KPI_16", "KPI_36"}
                 else "Live quarterly report extraction configured" if kpi_id == "KPI_16_1"
                 else "Live workbook extraction configured" if kpi_id == "KPI_21"
                 else "Live workbook extraction configured" if kpi_id in {"KPI_01", "KPI_02_1", "KPI_25", "KPI_26"}
@@ -2196,6 +2227,53 @@ def extract_datasaudi_capex(content: bytes) -> list[dict[str, Any]]:
     return [rows[period] for period in sorted(rows)]
 
 
+def extract_mof_annual_capex_budget(
+    content: bytes,
+    source_url: str = MOF_ANNUAL_CAPEX_URL,
+) -> list[dict[str, Any]]:
+    try:
+        payload = json.loads(content)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("MOF expenditure response is not valid JSON.") from error
+    rows = payload.get("values") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("MOF expenditure response contains no observations.")
+
+    facts: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("MOF expenditure response contains an invalid observation.")
+        if str(row.get("Category", "")).strip() != MOF_ANNUAL_CAPEX_CATEGORY:
+            continue
+        if str(row.get("Type", "")).strip() != MOF_ANNUAL_CAPEX_BUDGET_TYPE:
+            continue  # actual and estimated rows are not part of the budget announcement
+        year, value = row.get("Year"), row.get("Value")
+        if str(row.get("Classification Level", "")).strip() != MOF_ANNUAL_CAPEX_LEVEL:
+            raise ValueError("MOF capital expenditure budget has an unexpected classification level.")
+        if str(row.get("Unit", "")).strip() != MOF_ANNUAL_CAPEX_UNIT:
+            raise ValueError("MOF capital expenditure budget is not stated in SAR billions.")
+        if isinstance(year, bool) or not isinstance(year, int) or not 1900 <= year <= 2200:
+            raise ValueError(f"MOF capital expenditure budget has an invalid year: {year!r}.")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"MOF capital expenditure budget has an invalid value for {year}.")
+        if year in facts:
+            raise ValueError(f"MOF capital expenditure budget repeats {year}.")
+        fact = make_annual_fact(
+            "KPI_36",
+            year,
+            round(float(value) * 1000, 6),
+            "SAR million",
+            "MOF Operational and Capital Expenditures - Capital Expenditures (Non-financial assets) - Budget",
+            source_url,
+            MOF_ANNUAL_CAPEX_NOTE,
+        )
+        fact["ObservationStatus"] = "Budget"
+        facts[year] = fact
+    if not facts:
+        raise ValueError("MOF expenditure response contains no capital expenditure budget.")
+    return [facts[year] for year in sorted(facts)]
+
+
 def mof_quarterly_capex_report_urls(fetch, report_pages: dict[int, str] | None = None) -> list[tuple[int, str]]:
     selected_pages = report_pages or MOF_CAPEX_REPORT_PAGES
     selected_reports: list[tuple[int, str]] = []
@@ -3034,6 +3112,12 @@ class MartService:
             errors["KPI_16"] = str(error)
 
         try:
+            extracted["KPI_36"] = extract_mof_annual_capex_budget(fetch(MOF_ANNUAL_CAPEX_URL))
+            notes["KPI_36"] = MOF_ANNUAL_CAPEX_NOTE
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            errors["KPI_36"] = str(error)
+
+        try:
             mof_capex_facts: dict[tuple[int, int], dict[str, Any]] = {}
             for report_year, report_url in mof_quarterly_capex_report_urls(fetch):
                 report_facts = extract_mof_quarterly_capex(fetch(report_url), report_url)
@@ -3288,7 +3372,7 @@ class MartService:
         replace_ids = {
             "KPI_01", "KPI_02", "KPI_02_1", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
             "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_15", "KPI_16", "KPI_16_1", "KPI_21",
-            "KPI_25", "KPI_26", "KPI_27", "KPI_28", "KPI_35",
+            "KPI_25", "KPI_26", "KPI_27", "KPI_28", "KPI_35", "KPI_36",
         }
         successful = {
             kpi_id: rows for kpi_id, rows in extracted.items()
@@ -3351,6 +3435,8 @@ class MartService:
                 self._data["sources"].setdefault("KPI_02_1", {"KPI_ID": "KPI_02_1"})["ExtractedDataURL"] = gdp_url
             if "KPI_35" in successful:
                 self._data["sources"].setdefault("KPI_35", {"KPI_ID": "KPI_35"})["ExtractedDataURL"] = mc_url
+            if "KPI_36" in successful:
+                self._data["sources"].setdefault("KPI_36", {"KPI_ID": "KPI_36"})["ExtractedDataURL"] = MOF_ANNUAL_CAPEX_URL
             for kpi_id in (
                 *DATABASE_REPORT_URLS,
                 "KPI_01",
@@ -3366,6 +3452,7 @@ class MartService:
                 "KPI_26",
                 "KPI_28",
                 "KPI_35",
+                "KPI_36",
             ):
                 if kpi_id in successful:
                     periods = sorted(
@@ -3389,6 +3476,8 @@ class MartService:
                     item["API_or_DataRoute"] = f"GASTAT monthly ITR workbook: {itr_source_url}"
                 if kpi_id == "KPI_16" and kpi_id in successful:
                     item["API_or_DataRoute"] = f"DataSaudi Public Finances API: {DATASAUDI_CAPEX_URL}"
+                if kpi_id == "KPI_36" and kpi_id in successful:
+                    item["API_or_DataRoute"] = f"Ministry of Finance budget dashboard data (JSON): {MOF_ANNUAL_CAPEX_URL}"
                 if kpi_id == "KPI_16_1" and kpi_id in successful:
                     item["API_or_DataRoute"] = (
                         f"MOF quarterly budget-performance reports: {MOF_BUDGET_PERFORMANCE_PAGE}"
@@ -3537,7 +3626,7 @@ class MartService:
                     "liveExtractionConfigured": kpi_id in {
                         "KPI_01", "KPI_02", "KPI_02_1", "KPI_17", "KPI_18", "KPI_03", "KPI_04", "KPI_05", "KPI_06", "KPI_07", "KPI_08",
                         "KPI_09", "KPI_11", "KPI_12", "KPI_13", "KPI_16", "KPI_16_1", "KPI_21",
-                        "KPI_25", "KPI_26", "KPI_27", "KPI_28", "KPI_35"
+                        "KPI_25", "KPI_26", "KPI_27", "KPI_28", "KPI_35", "KPI_36"
                     },
                 }
             )
@@ -3561,8 +3650,9 @@ class MartService:
                 "quarterly capital-expenditure series for KPI 16 and the separate quarterly MOF "
                 "budget-performance reports for KPI 16.1. "
                 "KPI 15 live refresh is paused by request; its daily TASI history remains available. "
-                "KPI 25 uses GASTAT's annual operating-surplus API and the national total from the 2025 "
-                "Structural Business Statistics publication. "
+                "KPI 25 reads the annual operating-surplus total (2019 onward) from the newest yearly GASTAT "
+                "Structural Business Statistics workbook. "
+                "KPI 36 reads the announced capital expenditure budget from the Ministry of Finance budget dashboard data. "
                 "KPI 27 reads DataSaudi's monthly bank-lending series (loans, bills discounted, private securities and total). "
                 "KPI 2 reads quarterly Gross Fixed Capital Formation from the GASTAT national-accounts database report. "
                 "KPI 2.1 reads the same item from sheet 1.7 of the newest GASTAT quarterly GDP workbook. "
@@ -3607,7 +3697,7 @@ class MartService:
             fallback_kpi_ids = {
                 kpi_id
                 for kpi_id in catalog_kpi_ids
-                if kpi_id == "KPI_18"
+                if kpi_id in {"KPI_18", "KPI_36"}
                 or (
                     self._refresh_states.get(kpi_id, {}).get("status") in {"red", "paused"}
                     and self._refresh_states.get(kpi_id, {}).get("label") != "Excluded by request"
@@ -3625,7 +3715,7 @@ class MartService:
 
             for kpi_id, previous in previous_by_kpi.items():
                 current = [fact for fact in self._data["facts"] if fact["KPI_ID"] == kpi_id]
-                if kpi_id == "KPI_18":
+                if kpi_id in {"KPI_18", "KPI_36"}:
                     merged = {
                         (fact.get("PeriodStart"), fact.get("SourceTable")): fact
                         for fact in previous
