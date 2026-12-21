@@ -267,7 +267,7 @@
       },
       {
         "timestamp": "2026-12-14T01:51:20+03:00",
-        "kpiId": "KPI_28",
+        "kpiId": "KPI_39",
         "kpiName": "Gross Domestic Savings Rate",
         "status": "green",
         "label": "Live extraction succeeded",
