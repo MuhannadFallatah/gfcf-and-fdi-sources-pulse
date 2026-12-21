@@ -236,12 +236,16 @@ MOF_ANNUAL_CAPEX_URL = (
 MOF_ANNUAL_CAPEX_CATEGORY = "Non-Financial Assets (CAPEX)"
 MOF_ANNUAL_CAPEX_LEVEL = "Non-Financial Assets"
 MOF_ANNUAL_CAPEX_UNIT = "Billion Riyals"
-MOF_ANNUAL_CAPEX_BUDGET_TYPE = "Budget"
+# source "Type" (stripped) -> (SourceTable label, ObservationStatus)
+MOF_ANNUAL_CAPEX_TYPES = {
+    "Actual": ("Actual", "Reported"),
+    "Estimated": ("Estimated", "Estimated"),
+    "Budget": ("Budget", "Budget"),
+}
 MOF_ANNUAL_CAPEX_NOTE = (
-    "Announced annual capital expenditure budget (non-financial assets) from the Ministry of Finance budget "
-    "dashboard's 'Operational and Capital Expenditures' data, converted from SAR billions to SAR million. Only "
-    "rows typed as budget are taken (actual and forecast rows are ignored); earlier announcements are retained "
-    "when a newer budget is announced."
+    "Annual capital expenditure (Non-Financial Assets, CAPEX) from the Ministry of Finance budget dashboard's "
+    "'Operational and Capital Expenditures' data, converted from SAR billions to SAR million. Each year is typed "
+    "Actual, Estimated (current-year outlook) or Budget (announced budget); the type is the SourceTable value."
 )
 INVESTING_CDS_URL = "https://www.investing.com/rates-bonds/saudi-arabia-cds-5-year-usd-historical-data"
 INVESTING_CDS_PAGE = "https://www.investing.com/rates-bonds/saudi-arabia-cds-5-year-usd"
@@ -686,8 +690,8 @@ def apply_configured_source_metadata(catalog: list[dict[str, Any]], sources: dic
                 if kpi_id == "KPI_35" else
                 "Values can differ from KPI 2, which reads GASTAT's database report; starred years are preliminary."
                 if kpi_id == "KPI_02_1" else
-                "Annual figures only: the announced budget for each year, kept when a newer budget is announced. "
-                "Values are converted from SAR billions to SAR million."
+                "Annual figures: Actual for past years, Estimated for the current year and Budget for the announced year; "
+                "values are converted from SAR billions to SAR million."
                 if kpi_id == "KPI_36" else None
             ),
             "ExtractionNote": note,
@@ -2245,32 +2249,34 @@ def extract_mof_annual_capex_budget(
             raise ValueError("MOF expenditure response contains an invalid observation.")
         if str(row.get("Category", "")).strip() != MOF_ANNUAL_CAPEX_CATEGORY:
             continue
-        if str(row.get("Type", "")).strip() != MOF_ANNUAL_CAPEX_BUDGET_TYPE:
-            continue  # actual and estimated rows are not part of the budget announcement
         year, value = row.get("Year"), row.get("Value")
+        kind = str(row.get("Type", "")).strip()
+        if kind not in MOF_ANNUAL_CAPEX_TYPES:
+            raise ValueError(f"MOF capital expenditure has an unexpected type for {year}: {kind!r}.")
         if str(row.get("Classification Level", "")).strip() != MOF_ANNUAL_CAPEX_LEVEL:
-            raise ValueError("MOF capital expenditure budget has an unexpected classification level.")
+            raise ValueError("MOF capital expenditure has an unexpected classification level.")
         if str(row.get("Unit", "")).strip() != MOF_ANNUAL_CAPEX_UNIT:
-            raise ValueError("MOF capital expenditure budget is not stated in SAR billions.")
+            raise ValueError("MOF capital expenditure is not stated in SAR billions.")
         if isinstance(year, bool) or not isinstance(year, int) or not 1900 <= year <= 2200:
-            raise ValueError(f"MOF capital expenditure budget has an invalid year: {year!r}.")
+            raise ValueError(f"MOF capital expenditure has an invalid year: {year!r}.")
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-            raise ValueError(f"MOF capital expenditure budget has an invalid value for {year}.")
+            raise ValueError(f"MOF capital expenditure has an invalid value for {year}.")
         if year in facts:
-            raise ValueError(f"MOF capital expenditure budget repeats {year}.")
+            raise ValueError(f"MOF capital expenditure repeats {year}.")
+        label, status = MOF_ANNUAL_CAPEX_TYPES[kind]
         fact = make_annual_fact(
             "KPI_36",
             year,
             round(float(value) * 1000, 6),
             "SAR million",
-            "MOF Operational and Capital Expenditures - Capital Expenditures (Non-financial assets) - Budget",
+            label,
             source_url,
             MOF_ANNUAL_CAPEX_NOTE,
         )
-        fact["ObservationStatus"] = "Budget"
+        fact["ObservationStatus"] = status
         facts[year] = fact
     if not facts:
-        raise ValueError("MOF expenditure response contains no capital expenditure budget.")
+        raise ValueError("MOF expenditure response contains no capital expenditure observations.")
     return [facts[year] for year in sorted(facts)]
 
 
@@ -3652,7 +3658,7 @@ class MartService:
                 "KPI 15 live refresh is paused by request; its daily TASI history remains available. "
                 "KPI 25 reads the annual operating-surplus total (2019 onward) from the newest yearly GASTAT "
                 "Structural Business Statistics workbook. "
-                "KPI 36 reads the announced capital expenditure budget from the Ministry of Finance budget dashboard data. "
+                "KPI 36 reads annual capital expenditure (actual, estimated and budget) from the Ministry of Finance budget dashboard data. "
                 "KPI 27 reads DataSaudi's monthly bank-lending series (loans, bills discounted, private securities and total). "
                 "KPI 2 reads quarterly Gross Fixed Capital Formation from the GASTAT national-accounts database report. "
                 "KPI 2.1 reads the same item from sheet 1.7 of the newest GASTAT quarterly GDP workbook. "
@@ -3697,7 +3703,7 @@ class MartService:
             fallback_kpi_ids = {
                 kpi_id
                 for kpi_id in catalog_kpi_ids
-                if kpi_id in {"KPI_18", "KPI_36"}
+                if kpi_id == "KPI_18"
                 or (
                     self._refresh_states.get(kpi_id, {}).get("status") in {"red", "paused"}
                     and self._refresh_states.get(kpi_id, {}).get("label") != "Excluded by request"
@@ -3715,7 +3721,7 @@ class MartService:
 
             for kpi_id, previous in previous_by_kpi.items():
                 current = [fact for fact in self._data["facts"] if fact["KPI_ID"] == kpi_id]
-                if kpi_id in {"KPI_18", "KPI_36"}:
+                if kpi_id == "KPI_18":
                     merged = {
                         (fact.get("PeriodStart"), fact.get("SourceTable")): fact
                         for fact in previous

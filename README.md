@@ -98,11 +98,11 @@ establishments) from the registrations infographic, and a quarter is accepted on
 to the printed total. Bulletins before 2024 Q1 use a different layout and are not loaded.
 KPI 36, Capital Expenditure Budget Announcement, reads the Ministry of Finance budget dashboard's
 "Operational and Capital Expenditures" data (JSON, English version:
-`https://ncgrintegration-ncgr-prod.lfr.cloud/dashboard-data/en_US/expenditures/operational-capital`) and stores only
-the announced budget of the capital expenditure line (non-financial assets), one value per year, converted from SAR
-billions to SAR million; actual and estimated rows are ignored. It currently holds the 2027 budget (SAR 178,200 million).
-When a newer budget is announced, the earlier announcement is kept in the retained history, because the source then
-reclassifies that year as an estimate.
+`https://ncgrintegration-ncgr-prod.lfr.cloud/dashboard-data/en_US/expenditures/operational-capital`). It keeps only the
+rows of the category "Non-Financial Assets (CAPEX)", one value per year, converted from SAR billions to SAR million.
+`SourceTable` holds the row type: Actual (2018-2025), Estimated (2026) and Budget (2027, SAR 178,200 million). The whole
+series is replaced at each refresh, so a year changes type as the source reclassifies it; the refresh is rejected if a
+row has an unknown type, an unexpected unit or classification level, or a repeated year.
 KPI 28, Gross Domestic Savings Rate, is calculated from the same GASTAT national-accounts report as KPI 2
 (one download per refresh) as (GDP - gross final consumption expenditure) / GDP in percent, quarterly from 2010 Q1;
 GASTAT does not publish the rate itself, and the refresh rejects a quarter whose government and private

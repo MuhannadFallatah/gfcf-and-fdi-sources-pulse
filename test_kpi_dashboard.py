@@ -955,23 +955,20 @@ class MofAnnualCapexBudgetTests(unittest.TestCase):
         ]
         return json.dumps({"fileName": "x.csv", "values": rows}).encode("utf-8")
 
-    def test_takes_only_budget_rows_of_capital_expenditure_in_sar_million(self) -> None:
+    def test_reads_every_capex_row_with_its_type_as_source_table(self) -> None:
         facts = extract_mof_annual_capex_budget(self._payload())
 
-        self.assertEqual(len(facts), 1)
-        fact = facts[0]
-        self.assertEqual((fact["KPI_ID"], fact["Year"], fact["Value"], fact["Unit"]), ("KPI_36", 2027, 178200.0, "SAR million"))
-        self.assertEqual((fact["MonthName"], fact["PeriodStart"], fact["PeriodEnd"]), ("Annual", "2027-01-01", "2027-12-31"))
-        self.assertEqual((fact["ObservationStatus"], fact["SourceURL"]), ("Budget", MOF_ANNUAL_CAPEX_URL))
-
-    def test_keeps_every_announced_budget_year_in_order(self) -> None:
-        rows = [self._row(2028, 190.0, "Budget "), self._row(2027, 178.2, "Budget "), self._row(2027, 170.0, "Estimated")]
         self.assertEqual(
-            [(f["Year"], f["Value"]) for f in extract_mof_annual_capex_budget(self._payload(rows))],
-            [(2027, 178200.0), (2028, 190000.0)],
+            [(f["Year"], f["Value"], f["SourceTable"], f["ObservationStatus"]) for f in facts],
+            [(2025, 168513.3149, "Actual", "Reported"), (2026, 182040.0, "Estimated", "Estimated"), (2027, 178200.0, "Budget", "Budget")],
         )
+        fact = facts[-1]
+        self.assertEqual((fact["KPI_ID"], fact["Unit"], fact["SourceURL"]), ("KPI_36", "SAR million", MOF_ANNUAL_CAPEX_URL))
+        self.assertEqual((fact["MonthName"], fact["PeriodStart"], fact["PeriodEnd"]), ("Annual", "2027-01-01", "2027-12-31"))
 
-    def test_rejects_invalid_unit_value_repeats_and_missing_budget(self) -> None:
+    def test_rejects_unknown_types_units_values_and_repeated_years(self) -> None:
+        with self.assertRaisesRegex(ValueError, "unexpected type"):
+            extract_mof_annual_capex_budget(self._payload([self._row(2027, 1.0, "Revised")]))
         with self.assertRaisesRegex(ValueError, "not stated in SAR billions"):
             extract_mof_annual_capex_budget(self._payload([self._row(2027, 1.0, "Budget ", unit="Million Riyals")]))
         with self.assertRaisesRegex(ValueError, "unexpected classification level"):
@@ -979,9 +976,9 @@ class MofAnnualCapexBudgetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid value"):
             extract_mof_annual_capex_budget(self._payload([self._row(2027, -5.0, "Budget ")]))
         with self.assertRaisesRegex(ValueError, "repeats 2027"):
-            extract_mof_annual_capex_budget(self._payload([self._row(2027, 1.0, "Budget "), self._row(2027, 2.0, "Budget ")]))
-        with self.assertRaisesRegex(ValueError, "no capital expenditure budget"):
-            extract_mof_annual_capex_budget(self._payload([self._row(2026, 182.0, "Estimated")]))
+            extract_mof_annual_capex_budget(self._payload([self._row(2027, 1.0, "Budget "), self._row(2027, 2.0, "Estimated")]))
+        with self.assertRaisesRegex(ValueError, "no capital expenditure observations"):
+            extract_mof_annual_capex_budget(self._payload([self._row(2027, 1.0, "Budget ", category="Expenses (OPEX)")]))
         with self.assertRaisesRegex(ValueError, "no observations"):
             extract_mof_annual_capex_budget(json.dumps({"values": []}).encode("utf-8"))
         with self.assertRaisesRegex(ValueError, "not valid JSON"):
@@ -997,38 +994,42 @@ class MofAnnualCapexBudgetTests(unittest.TestCase):
         self.assertIn("/en_US/", MOF_ANNUAL_CAPEX_URL)
         self.assertEqual(sources["KPI_36"]["ExtractedDataURL"], MOF_ANNUAL_CAPEX_URL)
 
-    def test_live_refresh_adds_the_newest_budget_and_keeps_the_earlier_one(self) -> None:
-        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
-        rows = [self._row(2028, 190.0, "Budget "), self._row(2027, 178.2, "Estimated")]
+    def test_live_refresh_replaces_the_series_with_the_current_source_rows(self) -> None:
+        rows = [self._row(2026, 180.0, "Actual "), self._row(2027, 178.2, "Estimated"), self._row(2028, 190.0, "Budget ")]
 
         def fake_download(url: str) -> bytes:
             if url == MOF_ANNUAL_CAPEX_URL:
                 return self._payload(rows)
             raise OSError("External source skipped in this focused refresh test.")
 
+        service = MartService(WORKBOOK_PATH, refresh_minutes=60)
         with (
             patch("kpi_dashboard.download_bytes", side_effect=fake_download),
             patch("kpi_dashboard.post_json", side_effect=OSError("External source skipped.")),
         ):
             service._extract_live_sources("2026-12-16T10:00:00+03:00")
-        self.assertEqual([f["Year"] for f in service.facts_for("KPI_36")], [2028])
+
+        self.assertEqual(
+            [(f["Year"], f["SourceTable"]) for f in service.facts_for("KPI_36")],
+            [(2026, "Actual"), (2027, "Estimated"), (2028, "Budget")],
+        )
         status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_36")
         self.assertEqual((status["refreshStatus"], status["latestObservation"]), ("green", "2028-12-31"))
+        self.assertEqual([(v["value"], v["sourceTable"]) for v in status["latestValues"]], [(190000.0, "Budget")])
 
-        previous = [f for f in MartService(WORKBOOK_PATH, refresh_minutes=60).facts_for("KPI_36")]
-        service.retain_last_known_facts(previous)
-        self.assertEqual([(f["Year"], f["Value"]) for f in service.facts_for("KPI_36")], [(2027, 178200.0), (2028, 190000.0)])
-
-    def test_workbook_holds_the_2027_budget(self) -> None:
+    def test_workbook_holds_all_ten_years_with_the_three_types(self) -> None:
         facts = [fact for fact in workbook_data(WORKBOOK_PATH)["facts"] if fact["KPI_ID"] == "KPI_36"]
-        self.assertEqual([(f["Year"], f["Value"], f["Unit"], f["ObservationStatus"]) for f in facts], [(2027, 178200.0, "SAR million", "Budget")])
+        self.assertEqual([f["Year"] for f in facts], list(range(2018, 2028)))
+        self.assertEqual([f["SourceTable"] for f in facts], ["Actual"] * 8 + ["Estimated", "Budget"])
+        self.assertEqual({f["Unit"] for f in facts}, {"SAR million"})
+        self.assertEqual((facts[0]["Value"], facts[-2]["Value"], facts[-1]["Value"]), (188320.2, 182040.0, 178200.0))
 
         service = MartService(WORKBOOK_PATH, refresh_minutes=60)
         status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_36")
-        self.assertEqual((status["name"], status["frequency"], status["observationCount"]), ("Capital Expenditure Budget Announcement", "Yearly", 1))
+        self.assertEqual((status["name"], status["frequency"], status["observationCount"]), ("Capital Expenditure Budget Announcement", "Yearly", 10))
         exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
         try:
-            self.assertEqual(exported["KPI_36_Capex_Budget"].max_row, 2)
+            self.assertEqual(exported["KPI_36_Capex_Budget"].max_row, 11)
         finally:
             exported.close()
 
