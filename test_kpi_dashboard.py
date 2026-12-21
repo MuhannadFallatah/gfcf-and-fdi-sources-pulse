@@ -82,7 +82,7 @@ from kpi_dashboard import (
     latest_gdp_workbook_url,
     GASTAT_KPI02_1_SOURCE_PAGE,
     extract_gastat_savings_rate,
-    GASTAT_KPI28_SOURCE_PAGE,
+    GASTAT_KPI39_SOURCE_PAGE,
     GASTAT_GFCF_INDEX,
     GASTAT_GFCF_REPORT_URL,
     latest_fdi_workbook_url,
@@ -740,7 +740,7 @@ class GastatSavingsRateTests(unittest.TestCase):
         facts = extract_gastat_savings_rate(self._payload(), GASTAT_GFCF_REPORT_URL)
 
         self.assertEqual([(f["Year"], f["MonthName"], f["Value"]) for f in facts], [(2026, "Q1", 40.0), (2026, "Q2", 25.0)])
-        self.assertEqual({(f["KPI_ID"], f["Unit"]) for f in facts}, {("KPI_28", "percent")})
+        self.assertEqual({(f["KPI_ID"], f["Unit"]) for f in facts}, {("KPI_39", "percent")})
         self.assertEqual((facts[1]["PeriodStart"], facts[1]["PeriodEnd"]), ("2026-04-01", "2026-06-30"))
         self.assertIsNone(facts[1]["Month"])
 
@@ -760,14 +760,14 @@ class GastatSavingsRateTests(unittest.TestCase):
             extract_gastat_savings_rate({"aggs": [], "pageTotal": 1}, GASTAT_GFCF_REPORT_URL)
 
     def test_metadata_points_to_the_statistics_page_and_the_report(self) -> None:
-        catalog = [{"KPI_ID": "KPI_28"}]
+        catalog = [{"KPI_ID": "KPI_39"}]
         sources = {}
         apply_configured_source_metadata(catalog, sources)
 
-        self.assertEqual(catalog[0]["SourceURL"], GASTAT_KPI28_SOURCE_PAGE)
+        self.assertEqual(catalog[0]["SourceURL"], GASTAT_KPI39_SOURCE_PAGE)
         self.assertEqual(catalog[0]["Frequency_or_TimeFrame"], "Quarterly")
         self.assertIn(GASTAT_GFCF_REPORT_URL, catalog[0]["API_or_DataRoute"])
-        self.assertEqual(sources["KPI_28"]["ExtractedDataURL"], GASTAT_GFCF_REPORT_URL)
+        self.assertEqual(sources["KPI_39"]["ExtractedDataURL"], GASTAT_GFCF_REPORT_URL)
 
     def test_live_refresh_shares_one_report_download_with_kpi_2(self) -> None:
         requested = []
@@ -791,26 +791,33 @@ class GastatSavingsRateTests(unittest.TestCase):
             service._extract_live_sources("2026-12-03T10:00:00+03:00")
 
         self.assertEqual(requested.count(GASTAT_GFCF_INDEX), 1)
-        self.assertEqual([f["Value"] for f in service.facts_for("KPI_28")], [40.0, 25.0])
-        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_28")
+        self.assertEqual([f["Value"] for f in service.facts_for("KPI_39")], [40.0, 25.0])
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_39")
         self.assertEqual(status["refreshStatus"], "green")
         self.assertEqual(status["latestObservation"], "2026-06-30")
         self.assertEqual((status["observedFrom"], status["observedTo"]), ("2026-Q1", "2026-Q2"))
         self.assertTrue(status["liveExtractionConfigured"])
 
     def test_workbook_holds_the_quarterly_rates_from_2010(self) -> None:
-        facts = [fact for fact in workbook_data(WORKBOOK_PATH)["facts"] if fact["KPI_ID"] == "KPI_28"]
+        facts = [fact for fact in workbook_data(WORKBOOK_PATH)["facts"] if fact["KPI_ID"] == "KPI_39"]
         self.assertEqual(len(facts), 66)
         self.assertEqual((facts[0]["PeriodStart"], round(facts[0]["Value"], 2)), ("2010-01-01", 47.38))
         self.assertEqual((facts[-1]["PeriodEnd"], round(facts[-1]["Value"], 2)), ("2026-06-30", 34.42))
         self.assertEqual({round(f["Value"], 2) for f in facts if f["Year"] == 2025}, {35.41, 31.91, 31.4, 33.39})
 
+        baseline = load_workbook(WORKBOOK_PATH, data_only=True)
+        try:
+            self.assertIn("39_KPI", baseline.sheetnames)
+            self.assertEqual(list(baseline["39_KPI"].tables.keys()), ["T_KPI39"])
+        finally:
+            baseline.close()
+
         service = MartService(WORKBOOK_PATH, refresh_minutes=60)
-        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_28")
+        status = next(item for item in service.snapshot()["kpis"] if item["id"] == "KPI_39")
         self.assertEqual((status["observationCount"], status["name"]), (66, "Gross Domestic Savings Rate"))
         exported = load_workbook(BytesIO(service.export_bytes()), data_only=True)
         try:
-            self.assertEqual(exported["KPI_28_Domestic_Savings_Rate"].max_row, 67)
+            self.assertEqual(exported["KPI_39_Domestic_Savings_Rate"].max_row, 67)
         finally:
             exported.close()
 
@@ -1869,8 +1876,8 @@ class DailyArchiveTests(unittest.TestCase):
             history_dir = docs_dir / "refresh-history"
             archive_daily_snapshot(
                 archive_dir,
-                {"kpis": [{"id": "KPI_01"}, {"id": "KPI_02"}]},
-                [{"KPI_ID": "KPI_01"}, {"KPI_ID": "KPI_02"}],
+                {"kpis": [{"id": "KPI_01"}, {"id": "KPI_02"}, {"id": "KPI_28"}], "notice": "KPI 28"},
+                [{"KPI_ID": "KPI_01"}, {"KPI_ID": "KPI_02"}, {"KPI_ID": "KPI_28"}],
                 "2026-11-11T10:07:00+03:00",
             )
             history_dir.mkdir()
@@ -1882,6 +1889,7 @@ class DailyArchiveTests(unittest.TestCase):
                         "entries": [
                             {"kpiId": "KPI_01"},
                             {"kpiId": "KPI_02"},
+                            {"kpiId": "KPI_28"},
                         ],
                     },
                 }),
@@ -1893,11 +1901,18 @@ class DailyArchiveTests(unittest.TestCase):
             with gzip.open(archive_dir / "2026-11-11.json.gz", "rt", encoding="utf-8") as file:
                 archived = json.load(file)
             history = json.loads(history_path.read_text(encoding="utf-8"))
-            self.assertEqual([kpi["id"] for kpi in archived["status"]["kpis"]], ["KPI_17", "KPI_18"])
-            self.assertEqual([fact["KPI_ID"] for fact in archived["facts"]], ["KPI_17", "KPI_18"])
+            self.assertEqual(
+                [kpi["id"] for kpi in archived["status"]["kpis"]],
+                ["KPI_17", "KPI_18", "KPI_39"],
+            )
+            self.assertEqual(archived["status"]["notice"], "KPI 39")
+            self.assertEqual(
+                [fact["KPI_ID"] for fact in archived["facts"]],
+                ["KPI_17", "KPI_18", "KPI_39"],
+            )
             self.assertEqual(
                 [entry["kpiId"] for entry in history["log"]["entries"]],
-                ["KPI_17", "KPI_18"],
+                ["KPI_17", "KPI_18", "KPI_39"],
             )
 
     def test_treats_paused_archive_as_retained_facts(self) -> None:

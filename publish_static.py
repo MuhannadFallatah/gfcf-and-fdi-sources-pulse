@@ -21,9 +21,8 @@ DATA = DOCS / "data"
 REFRESH_MINUTES = max(1, int(os.environ.get("KPI_REFRESH_MINUTES", "1440")))
 PUBLISHED_STATUS_URL = "https://muhannadfallatah.github.io/gfcf-and-fdi-sources-pulse/data/status.json"
 PUBLISHED_FACTS_URL = "https://muhannadfallatah.github.io/gfcf-and-fdi-sources-pulse/data/facts.json"
-# The one-time KPI_01/KPI_02 -> KPI_17/KPI_18 renumbering is complete in every archive and history file, so
-# KPI_01 and KPI_02 are now ordinary KPI ids; the rename machinery stays inert while this map is empty.
-LEGACY_KPI_IDS: dict[str, str] = {}
+# The saving-rate series was previously mislabeled KPI_28; migrate archived facts and refresh logs to KPI_39.
+LEGACY_KPI_IDS: dict[str, str] = {"KPI_28": "KPI_39"}
 LIVE_EXTRACTION_LABEL = "Live extraction succeeded"
 
 
@@ -103,7 +102,11 @@ def renumber_kpi_payload(
             fact["KPI_ID"] = LEGACY_KPI_IDS[fact["KPI_ID"]]
     notice = status.get("notice")
     if isinstance(notice, str):
-        status["notice"] = notice.replace("KPI 01", "KPI 17").replace("KPI 02", "KPI 18")
+        status["notice"] = (
+            notice.replace("KPI 01", "KPI 17")
+            .replace("KPI 02", "KPI 18")
+            .replace("KPI 28", "KPI 39")
+        )
     return status, facts
 
 

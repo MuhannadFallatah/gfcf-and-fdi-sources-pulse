@@ -103,7 +103,7 @@ rows of the category "Non-Financial Assets (CAPEX)", one value per year, convert
 `SourceTable` holds the row type: Actual (2018-2025), Estimated (2026) and Budget (2027, SAR 178,200 million). The whole
 series is replaced at each refresh, so a year changes type as the source reclassifies it; the refresh is rejected if a
 row has an unknown type, an unexpected unit or classification level, or a repeated year.
-KPI 28, Gross Domestic Savings Rate, is calculated from the same GASTAT national-accounts report as KPI 2
+KPI 39, Gross Domestic Savings Rate, is calculated from the same GASTAT national-accounts report as KPI 2
 (one download per refresh) as (GDP - gross final consumption expenditure) / GDP in percent, quarterly from 2010 Q1;
 GASTAT does not publish the rate itself, and the refresh rejects a quarter whose government and private
 consumption do not add up to gross final consumption. The source page is the GASTAT
@@ -182,7 +182,7 @@ refresh. The exporter produces:
 - `docs/refresh-history/index.json` and one JSON log snapshot per workflow run
 - `docs/data/facts.json`
 - `docs/data/kpi/KPI_01.json`, `KPI_02.json`, `KPI_03.json` through `KPI_18.json`, plus `KPI_02_1.json`, `KPI_16_1.json`,
-  `KPI_21.json`, `KPI_25.json`, `KPI_26.json`, `KPI_27.json`, `KPI_28.json`, `KPI_35.json`, and `KPI_36.json`,
+  `KPI_21.json`, `KPI_25.json`, `KPI_26.json`, `KPI_27.json`, `KPI_35.json`, `KPI_36.json`, and `KPI_39.json`,
   and `docs/data/kpi/index.json`
 - `docs/data/Saudi_KPI_Extract.xlsx`
 - `docs/archive/index.json` and one `docs/archive/YYYY-MM-DD.json.gz` full snapshot per day
