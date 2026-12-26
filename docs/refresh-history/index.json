@@ -1,6 +1,21 @@
 {
   "runs": [
     {
+      "historyId": "51934224453-1",
+      "generatedAt": "2026-12-26T13:25:32+03:00",
+      "runId": "51934224453",
+      "runNumber": "256",
+      "attempt": "1",
+      "event": "schedule",
+      "summary": {
+        "kpiCount": 27,
+        "successCount": 17,
+        "pausedCount": 2,
+        "failedCount": 8
+      },
+      "url": "20261226T132532+0300-51934224453-1.json"
+    },
+    {
       "historyId": "51888570339-1",
       "generatedAt": "2026-12-26T06:12:26+03:00",
       "runId": "51888570339",
