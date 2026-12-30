@@ -2940,3 +2940,46 @@ class DashboardApiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GastatDownloadTests(unittest.TestCase):
+        class Response:
+                    status = 200
+                    headers = {"Content-Type": "text/html"}
+
+            def __init__(self, content: bytes) -> None:
+                            self.content = content
+
+        def __enter__(self):
+                        return self
+
+        def __exit__(self, *_args) -> None:
+                        return None
+
+        def read(self) -> bytes:
+                        return self.content
+
+    def test_request_rejection_reports_the_gastat_support_id(self) -> None:
+                response = self.Response(
+                                b"<html><head><title>Request Rejected</title></head>"
+                                b"<body>support ID is: <123456789></body></html>"
+                )
+                with patch("kpi_dashboard.urlopen", return_value=response):
+                                with self.assertRaisesRegex(OSError, r"WAF/CAPTCHA challenge.*support ID 123456789"):
+                                                    download_bytes(GASTAT_KPI01_SOURCE_PAGE)
+
+                        def test_captcha_page_is_not_returned_as_source_content(self) -> None:
+                                    response = self.Response(b'<html><body><img id="captcha_audio"></body></html>')
+                                    with patch("kpi_dashboard.urlopen", return_value=response):
+                                                    with self.assertRaisesRegex(OSError, "WAF/CAPTCHA challenge"):
+                                                                        download_bytes(GASTAT_KPI01_SOURCE_PAGE)
+
+                                            def test_binary_workbook_response_is_returned_unchanged(self) -> None:
+                                                        content = b"PK\x03\x04workbook"
+                                                        response = self.Response(content)
+                                                        response.headers = {
+                                                                        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                                                        }
+                                                        with patch("kpi_dashboard.urlopen", return_value=response):
+                                                                        self.assertEqual(download_bytes(ITR_WORKBOOK_URL), content)
+                                                            
