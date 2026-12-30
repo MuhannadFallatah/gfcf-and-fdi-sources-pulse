@@ -507,7 +507,26 @@ def download_bytes(url: str) -> bytes:
     with urlopen(request, timeout=45, context=tls_context()) as response:
         if response.status != 200:
             raise OSError(f"Source returned HTTP {response.status}: {url}")
-        return response.read()
+        content = response.read()
+                if parsed.hostname in {"stats.gov.sa", "www.stats.gov.sa"}:
+                                challenge_markers = (
+                                                    b"<title>request rejected</title>",
+                                                    b'id="captcha_audio"',
+                                )
+                                sample = content[:16384].lower()
+                                if any(marker in sample for marker in challenge_markers):
+                                                    support_id = re.search(rb"support ID is: *<([0-9]+)>", sample, re.IGNORECASE)
+                                                    detail = (
+                                                                            f"; support ID {support_id.group(1).decode('ascii')}"
+                                                                            if support_id
+                                                                            else ""
+                                                    )
+                                                    raise OSError(
+                                                                            "GASTAT blocked the automated request with a WAF/CAPTCHA challenge"
+                                                                            f" (HTTP {response.status}, {response.headers.get('Content-Type', 'unknown content type')}"
+                                                                            f"{detail})."
+                                                    )
+                                            return content
 
 
 def saudi_exchange_opener():
